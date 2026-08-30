@@ -91,8 +91,23 @@ The `mul` byte packs the CPI high bits and the multipliers, it is not a plain fl
     X_hw = ((M & 0x0C) << 6) | x      mulX = M & 0x03
     Y_hw = ((M & 0xC0) << 2) | y      mulY = (M >> 4) & 0x03
 
-**CPI** = `(x + 1) * 50`, or `* 100` when `mul` is set — matching `DPIRANGE` in `Cfg.ini`
-(50-10000 step 50, then 10100-19000 step 100).
+**The CPI value encoding is NOT yet solved.** The obvious reading — `(x + 1) * 50`, matching
+`DPIRANGE` in `Cfg.ini` (50-10000 step 50, then 10100-19000 step 100) — is **contradicted by
+measurement**. On a mouse whose four stages were all set to the same CPI, the records read
+
+    stage 1: 1f 1f 00 17     stage 3: 1f 1f 00 17
+    stage 2: 0f 0f 00 37     stage 4: 3f 3f 00 d7
+
+which that formula would make 1600 / 800 / 1600 / 3200. Counting raw sensor counts over an
+identical physical stroke at each stage gave ~6800, ~6800, ~6950, ~6930 — **the same CPI on all
+four**, with no 2x or 4x step. So these bytes are not the active per-stage CPI, or the mapping
+from stage to record is not the identity.
+
+Note the checksums all validate. That only confirms the *record boundaries*; it says nothing
+about field meaning. A corroborating hint: the vendor's own validator requires EEPROM `0x0E`
+to be in 1..8 and `0x10` to be <= 8, and on this hardware they read `0x00` and `0x0f`, which
+would trip its `!!!!Error: wrong dpi data` path. Something about this region is not what the
+`GetProfile (0x0C~0x2B) (DPI)` trace string suggests.
 
 **Records carry the same `0x55 - sum` checksum as the wire frames.** A CPI record checks as
 `crc == (0x55 - x - y - mul) & 0xFF`; scalars elsewhere are stored as a value immediately

@@ -68,7 +68,9 @@ Battery reading works and is verified on real hardware, charging included.
 - [x] battery percentage (opcode `0x04`, data byte 0)
 - [x] charging flag — data byte 1 goes to `1` on cable insert
 - [x] offline detection — `0x03` data byte goes to `0`
-- [x] reading CPI stages, debounce and the button map (EEPROM read, opcode `0x08`)
+- [x] reading the raw config EEPROM (opcode `0x08`) and the current CPI stage
+- [x] debounce, button map (mouse-button entries)
+- [ ] **decoding CPI values** — the obvious formula is disproven by measurement, see PROTOCOL.md
 - [ ] *writing* config — opcode `0x07` is EEPROM write, deliberately not implemented yet
 
 **The mouse sleeps after ~4 s idle**, and reading the config needs a real round-trip to it, so
