@@ -68,12 +68,21 @@ def battery(fd):
 # ---------------------------------------------------------------- EEPROM (read-only)
 EE_CHUNK = 10                      # data fits in report bytes [6..15]
 
-def ee_read(fd, addr, n):
-    """Read n bytes (<=10) at addr. Returns None unless the reply echoes addr and length."""
-    r = query(fd, 0x08, bytes([0x00, (addr >> 8) & 0xFF, addr & 0xFF, n]))
-    if r is None or r[5] != n or (r[3] << 8 | r[4]) != addr:
-        return None
-    return r[6:6 + n]
+def ee_read(fd, addr, n, wake_timeout=8.0):
+    """Read n bytes (<=10) at addr, waiting out sleep.
+
+    EEPROM access needs a real round-trip to the mouse, and the mouse sleeps after a
+    few seconds idle - unlike battery/link, which the receiver answers from cache.
+    So keep asking until it wakes rather than failing on the first silence.
+    """
+    deadline = time.time() + wake_timeout
+    while True:
+        r = query(fd, 0x08, bytes([0x00, (addr >> 8) & 0xFF, addr & 0xFF, n]),
+                  timeout=0.3, retries=1)
+        if r is not None and r[5] == n and (r[3] << 8 | r[4]) == addr:
+            return r[6:6 + n]
+        if time.time() >= deadline:
+            return None
 
 def ee_dump(fd, ranges):
     """ranges: list of (start, end_inclusive). Returns {addr: byte}."""
@@ -84,7 +93,9 @@ def ee_dump(fd, ranges):
             n = min(EE_CHUNK, hi - addr + 1)
             d = ee_read(fd, addr, n)
             if d is None:
-                raise IOError(f'EEPROM read failed at 0x{addr:03x}')
+                raise IOError(
+                    f'EEPROM read timed out at 0x{addr:03x} - the mouse is asleep.\n'
+                    'Move the mouse and run this again (reading the config needs it awake).')
             for i, b in enumerate(d):
                 mem[addr + i] = b
             addr += n
@@ -217,4 +228,9 @@ def main():
         sys.exit(f'usage: {sys.argv[0]} [battery|raw|watch|config|backup <file>]')
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except IOError as e:
+        sys.exit(str(e))
+    except KeyboardInterrupt:
+        pass

@@ -63,6 +63,12 @@ Setters (NOT yet exercised — these WRITE config, verify before use):
 The reply echoes the address in `[3..4]`, the count in `[5]`, and the data from `[6]`.
 Ten bytes is the ceiling — data must fit between `[6]` and the checksum at `[16]`.
 
+**The mouse must be awake.** EEPROM commands need a real round-trip to the mouse, which sleeps
+after roughly 4 seconds of inactivity; requests sent while it sleeps are simply not answered.
+`0x03`/`0x04` (link, battery) keep answering regardless, so the receiver evidently caches those.
+Correlating reads against mouse activity shows a clean split: every failure falls in an idle
+window, every read during or within ~4 s of movement succeeds. Retry until it wakes.
+
 Map, taken verbatim from the vendor binary's trace strings:
 
 | Range | Contents |

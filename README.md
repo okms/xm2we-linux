@@ -70,6 +70,10 @@ Battery reading works and is verified on real hardware, charging included.
 - [x] reading CPI stages, debounce and the button map (EEPROM read, opcode `0x08`)
 - [ ] *writing* config — opcode `0x07` is EEPROM write, deliberately not implemented yet
 
+**The mouse sleeps after ~4 s idle**, and reading the config needs a real round-trip to it, so
+`config`/`backup` wait for it to wake and will tell you to move the mouse if it stays asleep.
+`battery` is unaffected — the receiver answers that from cache even while the mouse sleeps.
+
 Everything this tool does is **read-only**. `0x07` (EEPROM write) is understood but unused;
 take a `backup` before anyone implements it.
 
