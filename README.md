@@ -35,6 +35,7 @@ Without the udev rule the tool needs `sudo`, because it opens the receiver's `hi
 | `xm2we raw`     | dump the raw reply to each known getter opcode |
 | `xm2we config`  | decode the on-mouse config: CPI stages, debounce, button map |
 | `xm2we backup F` | dump the raw config EEPROM to a file |
+| `xm2we measure` | count movement over one stroke, to check the CPI decode against reality |
 
 The receiver's `hidraw` node is found automatically by USB id **and** by matching the vendor
 collection in the HID report descriptor, so it does not care which `/dev/hidrawN` number the

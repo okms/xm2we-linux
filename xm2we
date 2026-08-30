@@ -14,6 +14,7 @@ import fcntl, os, select, sys, time, glob
 
 VID, PIDS = 0x3367, (0x1961, 0x1960)          # 1961 = dongle, 1960 = wired
 MARKER = bytes([0x06, 0x02, 0xff, 0x09, 0x02, 0xa1, 0x01, 0x85, 0x08])  # FF02/usage2, report 8
+MOUSE_MARKER = bytes([0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x09, 0x01, 0xa1, 0x00])  # the pointer collection
 
 def _IOC(d, t, nr, size): return (d << 30) | (size << 16) | (ord(t) << 8) | nr
 def HIDIOCSFEATURE(n):    return _IOC(3, 'H', 0x06, n)
@@ -28,6 +29,19 @@ def find_device():
             continue
         for pid in PIDS:
             if f'HID_ID=0003:{VID:08X}:{pid:08X}' in uevent and MARKER in desc:
+                return '/dev/' + os.path.basename(path)
+    return None
+
+def find_mouse():
+    """The sibling interface carrying pointer reports (7-byte: btn, dx16, dy16, wheel, pan)."""
+    for path in sorted(glob.glob('/sys/class/hidraw/hidraw*')):
+        try:
+            uevent = open(os.path.join(path, 'device/uevent')).read()
+            desc   = open(os.path.join(path, 'device/report_descriptor'), 'rb').read()
+        except OSError:
+            continue
+        for pid in PIDS:
+            if f'HID_ID=0003:{VID:08X}:{pid:08X}' in uevent and desc.startswith(MOUSE_MARKER):
                 return '/dev/' + os.path.basename(path)
     return None
 
@@ -148,6 +162,17 @@ def decode_keys(mem):
                     'ok': crc == ck(typ, code, param)})
     return out
 
+def cur_stage(mem):
+    """Current CPI stage from the header bitmask at 0x00.
+
+    Confirmed against the mouse's own DPI-button blink count: the field is a
+    one-hot mask, MSB first - 0x08 = stage 1, 0x04 = 2, 0x02 = 3, 0x01 = 4.
+    """
+    v = paired(mem, 0x00)
+    if v is None or v == 0 or (v & (v - 1)):        # must be exactly one bit
+        return None
+    return 5 - v.bit_length()
+
 def paired(mem, addr):
     """Records stored as value followed by its 0x55-complement. None if it doesn't check."""
     v, c = mem.get(addr), mem.get(addr + 1)
@@ -197,7 +222,7 @@ def main():
             pass
     elif arg == 'config':
         mem = ee_dump(fd, CFG_RANGES)
-        cur = paired(mem, 0x00)
+        cur = cur_stage(mem)
         print('CPI stages:')
         for s in decode_cpi(mem):
             mark = ' <- current' if cur is not None and s['slot'] == cur else ''
@@ -224,8 +249,44 @@ def main():
                     fh.write(f'{row:04x}: {cells}\n')
         print(f'{len(mem)} bytes saved to {sys.argv[2]}')
 
+    elif arg == 'measure':
+        import struct
+        mdev = find_mouse()
+        if not mdev:
+            sys.exit('could not find the pointer interface')
+        mem = ee_dump(fd, [(0x00, 0x2B)])
+        stage = cur_stage(mem)
+        stages = decode_cpi(mem)
+        cpi = next((s['x'] for s in stages if s['slot'] == stage), None)
+        print(f'stage {stage}, decoded as {cpi} cpi')
+        print('Move the mouse in one straight line a distance you can measure, then stop.')
+        mfd = os.open(mdev, os.O_RDONLY | os.O_NONBLOCK)
+        while select.select([mfd], [], [], 0)[0]:
+            try: os.read(mfd, 64)
+            except OSError: break
+        cx = cy = 0
+        started = False
+        idle_since = time.time()
+        while True:
+            if select.select([mfd], [], [], 0.1)[0]:
+                try: d = os.read(mfd, 64)
+                except OSError: continue
+                if len(d) >= 5:
+                    dx, dy = struct.unpack_from('<hh', d, 1)
+                    if dx or dy:
+                        cx += dx; cy += dy; started = True; idle_since = time.time()
+            elif started and time.time() - idle_since > 2.0:
+                break
+            elif not started and time.time() - idle_since > 20:
+                sys.exit('no movement seen')
+        dist = (cx ** 2 + cy ** 2) ** 0.5
+        print(f'counts: dx={cx} dy={cy}  (magnitude {dist:.0f})')
+        if cpi:
+            print(f'implied distance: {dist / cpi * 2.54:.1f} cm  ({dist / cpi:.2f} in)')
+            print('If that matches how far you actually moved, the CPI decode is right.')
+
     else:
-        sys.exit(f'usage: {sys.argv[0]} [battery|raw|watch|config|backup <file>]')
+        sys.exit(f'usage: {sys.argv[0]} [battery|raw|watch|config|backup <file>|measure]')
 
 if __name__ == '__main__':
     try:

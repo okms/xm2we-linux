@@ -73,13 +73,23 @@ Map, taken verbatim from the vendor binary's trace strings:
 
 | Range | Contents |
 |---|---|
-| `0x00-0x0B` | header — current CPI slot, profile |
+| `0x00-0x0B` | header — current CPI stage (one-hot), profile |
 | `0x0C-0x2B` | **CPI**, 8 records of `[x, y, mul, crc]` |
 | `0x2C-0x4B` | CPI indicator colour, 8 records of `[r, g, b, crc]` |
 | `0x4C-0x53` | CPI LED effect |
 | `0x60-0x9F` | **KeyMatrix**, 16 records of `[type, code, param, crc]` |
 | `0xA0-0xB4` | LOD, debounce, report rate |
 | `0x100+`    | combo/macro key data (`ff` when unused) |
+
+**Current CPI stage** (header `0x00`) is a **one-hot bitmask, MSB first**: `0x08` = stage 1,
+`0x04` = 2, `0x02` = 3, `0x01` = 4 — so `stage = 5 - v.bit_length()`. Confirmed against the
+mouse's own DPI-button blink count for all four stages. It is *not* a plain index; reading it
+as one gets the stage order exactly backwards.
+
+The `mul` byte packs the CPI high bits and the multipliers, it is not a plain flag:
+
+    X_hw = ((M & 0x0C) << 6) | x      mulX = M & 0x03
+    Y_hw = ((M & 0xC0) << 2) | y      mulY = (M >> 4) & 0x03
 
 **CPI** = `(x + 1) * 50`, or `* 100` when `mul` is set — matching `DPIRANGE` in `Cfg.ini`
 (50-10000 step 50, then 10100-19000 step 100).
