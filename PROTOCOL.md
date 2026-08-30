@@ -53,6 +53,39 @@ Setters (NOT yet exercised — these WRITE config, verify before use):
 | `0x08` | 16-bit **big-endian** at payload[2..3], flag at [4] | CPI/DPI |
 | `0x10` | flag at payload[4] | profile select |
 
+## EEPROM
+
+`0x08` reads and `0x07` writes the config EEPROM (named by the binary's own debug strings:
+`ReadROM Failed at %d: nAddr=0x%x`, `WriteEEPROM( Addr=0x%x )`). Read frame:
+
+    [1]=0x08  [3..4]=address, big-endian  [5]=byte count (max 10)
+
+The reply echoes the address in `[3..4]`, the count in `[5]`, and the data from `[6]`.
+Ten bytes is the ceiling — data must fit between `[6]` and the checksum at `[16]`.
+
+Map, taken verbatim from the vendor binary's trace strings:
+
+| Range | Contents |
+|---|---|
+| `0x00-0x0B` | header — current CPI slot, profile |
+| `0x0C-0x2B` | **CPI**, 8 records of `[x, y, mul, crc]` |
+| `0x2C-0x4B` | CPI indicator colour, 8 records of `[r, g, b, crc]` |
+| `0x4C-0x53` | CPI LED effect |
+| `0x60-0x9F` | **KeyMatrix**, 16 records of `[type, code, param, crc]` |
+| `0xA0-0xB4` | LOD, debounce, report rate |
+| `0x100+`    | combo/macro key data (`ff` when unused) |
+
+**CPI** = `(x + 1) * 50`, or `* 100` when `mul` is set — matching `DPIRANGE` in `Cfg.ini`
+(50-10000 step 50, then 10100-19000 step 100).
+
+**Records carry the same `0x55 - sum` checksum as the wire frames.** A CPI record checks as
+`crc == (0x55 - x - y - mul) & 0xFF`; scalars elsewhere are stored as a value immediately
+followed by its `0x55` complement. Verified against real hardware for every record read.
+
+For key records, `type 0x01` is a mouse button and `code` is a bitmask:
+`0x01` left, `0x02` right, `0x04` middle, `0x08` back, `0x10` forward. Other types
+(`0x02`, `0x04`, `0x07`, `0x08`) are not yet decoded.
+
 ## Config model (from installer `app/Cfg.ini`)
     DPIRANGE = 50..10000 step 50, then 10100..19000 step 100
     DM=4 DPI stages, defaults 400/800/1600/3200

@@ -33,6 +33,8 @@ Without the udev rule the tool needs `sudo`, because it opens the receiver's `hi
 | `xm2we battery` | battery percentage, with a charging indicator |
 | `xm2we watch`   | poll every 30 s, one line per reading |
 | `xm2we raw`     | dump the raw reply to each known getter opcode |
+| `xm2we config`  | decode the on-mouse config: CPI stages, debounce, button map |
+| `xm2we backup F` | dump the raw config EEPROM to a file |
 
 The receiver's `hidraw` node is found automatically by USB id **and** by matching the vendor
 collection in the HID report descriptor, so it does not care which `/dev/hidrawN` number the
@@ -65,8 +67,11 @@ Battery reading works and is verified on real hardware, charging included.
 - [x] battery percentage (opcode `0x04`, data byte 0)
 - [x] charging flag — data byte 1 goes to `1` on cable insert
 - [x] offline detection — `0x03` data byte goes to `0`
-- [ ] CPI configuration (opcode `0x08`, identified, unverified)
-- [ ] button remapping (opcode `0x07`, identified, unverified)
+- [x] reading CPI stages, debounce and the button map (EEPROM read, opcode `0x08`)
+- [ ] *writing* config — opcode `0x07` is EEPROM write, deliberately not implemented yet
+
+Everything this tool does is **read-only**. `0x07` (EEPROM write) is understood but unused;
+take a `backup` before anyone implements it.
 
 **While charging** the mouse stays on the 2.4 GHz link — it does not switch to wired mode, and
 no `3367:1960` device appears. Plugging the cable in does cause a brief link drop before it

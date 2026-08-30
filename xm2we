@@ -65,6 +65,84 @@ def battery(fd):
         return None
     return r[6], (r[7] if n > 1 else 0)
 
+# ---------------------------------------------------------------- EEPROM (read-only)
+EE_CHUNK = 10                      # data fits in report bytes [6..15]
+
+def ee_read(fd, addr, n):
+    """Read n bytes (<=10) at addr. Returns None unless the reply echoes addr and length."""
+    r = query(fd, 0x08, bytes([0x00, (addr >> 8) & 0xFF, addr & 0xFF, n]))
+    if r is None or r[5] != n or (r[3] << 8 | r[4]) != addr:
+        return None
+    return r[6:6 + n]
+
+def ee_dump(fd, ranges):
+    """ranges: list of (start, end_inclusive). Returns {addr: byte}."""
+    mem = {}
+    for lo, hi in ranges:
+        addr = lo
+        while addr <= hi:
+            n = min(EE_CHUNK, hi - addr + 1)
+            d = ee_read(fd, addr, n)
+            if d is None:
+                raise IOError(f'EEPROM read failed at 0x{addr:03x}')
+            for i, b in enumerate(d):
+                mem[addr + i] = b
+            addr += n
+    return mem
+
+CFG_RANGES = [(0x00, 0xBF), (0x100, 0x17F)]
+
+def ck(*vals):
+    """The device's checksum idiom, used for both frames and stored records."""
+    return (0x55 - sum(vals)) & 0xFF
+
+def decode_cpi(mem):
+    """0x0C-0x2B: eight [x, y, mul, crc] records. CPI = (x+1) * (50 or 100)."""
+    out = []
+    for i in range(8):
+        a = 0x0C + i * 4
+        x, y, mul, crc = (mem.get(a + k) for k in range(4))
+        if None in (x, y, mul, crc):
+            continue
+        step = 100 if mul else 50
+        out.append({
+            'slot': i + 1,
+            'x': (x + 1) * step,
+            'y': (y + 1) * step,
+            'raw': (x, y, mul, crc),
+            'ok': crc == ck(x, y, mul),
+        })
+    return out
+
+BTN_BITS = [(0x01, 'left'), (0x02, 'right'), (0x04, 'middle'),
+            (0x08, 'back'), (0x10, 'forward')]
+
+def decode_keys(mem):
+    """0x60-0x9F: sixteen [type, code, param, crc] records."""
+    out = []
+    for i in range(16):
+        a = 0x60 + i * 4
+        typ, code, param, crc = (mem.get(a + k) for k in range(4))
+        if None in (typ, code, param, crc):
+            continue
+        if typ == 0 and code == 0:
+            label = '(unassigned)'
+        elif typ == 1:
+            names = [n for bit, n in BTN_BITS if code & bit]
+            label = 'mouse: ' + ('+'.join(names) if names else f'0x{code:02x}')
+        else:
+            label = f'type 0x{typ:02x} code 0x{code:02x} param 0x{param:02x}'
+        out.append({'slot': i + 1, 'label': label,
+                    'raw': (typ, code, param, crc),
+                    'ok': crc == ck(typ, code, param)})
+    return out
+
+def paired(mem, addr):
+    """Records stored as value followed by its 0x55-complement. None if it doesn't check."""
+    v, c = mem.get(addr), mem.get(addr + 1)
+    return v if v is not None and c == ck(v) else None
+
+
 def main():
     dev = find_device()
     if not dev:
@@ -106,8 +184,37 @@ def main():
                 time.sleep(30)
         except KeyboardInterrupt:
             pass
+    elif arg == 'config':
+        mem = ee_dump(fd, CFG_RANGES)
+        cur = paired(mem, 0x00)
+        print('CPI stages:')
+        for s in decode_cpi(mem):
+            mark = ' <- current' if cur is not None and s['slot'] == cur else ''
+            xy = f"{s['x']}" if s['x'] == s['y'] else f"{s['x']}x{s['y']}"
+            print(f"  {s['slot']}: {xy:>11} cpi{'' if s['ok'] else '  [BAD CHECKSUM]'}{mark}")
+        dbn = paired(mem, 0xA9)
+        if dbn is not None:
+            print(f'\nDebounce: {dbn} ms')
+        print('\nButtons:')
+        for k in decode_keys(mem):
+            if k['label'] == '(unassigned)':
+                continue
+            print(f"  {k['slot']:2}: {k['label']}{'' if k['ok'] else '  [BAD CHECKSUM]'}")
+
+    elif arg == 'backup':
+        if len(sys.argv) < 3:
+            sys.exit(f'usage: {sys.argv[0]} backup <file>')
+        mem = ee_dump(fd, CFG_RANGES)
+        with open(sys.argv[2], 'w') as fh:
+            fh.write('# XM2we EEPROM backup - addr: bytes\n')
+            for lo, hi in CFG_RANGES:
+                for row in range(lo, hi + 1, 16):
+                    cells = ' '.join(f'{mem[a]:02x}' for a in range(row, min(row + 16, hi + 1)) if a in mem)
+                    fh.write(f'{row:04x}: {cells}\n')
+        print(f'{len(mem)} bytes saved to {sys.argv[2]}')
+
     else:
-        sys.exit(f'usage: {sys.argv[0]} [battery|raw|watch]')
+        sys.exit(f'usage: {sys.argv[0]} [battery|raw|watch|config|backup <file>]')
 
 if __name__ == '__main__':
     main()
