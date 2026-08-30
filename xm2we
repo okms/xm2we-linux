@@ -223,13 +223,13 @@ def main():
     elif arg == 'config':
         mem = ee_dump(fd, CFG_RANGES)
         cur = cur_stage(mem)
-        print('CPI stage records (raw - see note below):')
+        print('Stored CPI table:')
         for s in decode_cpi(mem):
-            mark = ' <- current' if cur is not None and s['slot'] == cur else ''
-            raw = ' '.join(f'{b:02x}' for b in s['raw'])
-            print(f"  {s['slot']}: {raw}{'' if s['ok'] else '  [BAD CHECKSUM]'}{mark}")
-        print('  note: these records are NOT yet decoded to CPI values. Measurement on real\n'
-              '  hardware contradicts the obvious (x+1)*50 reading - see PROTOCOL.md.')
+            mark = ' <- selected stage' if cur is not None and s['slot'] == cur else ''
+            xy = f"{s['x']}" if s['x'] == s['y'] else f"{s['x']}x{s['y']}"
+            print(f"  {s['slot']}: {xy:>11} cpi{'' if s['ok'] else '  [BAD CHECKSUM]'}{mark}")
+        print('  note: this is the stored table. The mouse does not necessarily apply the\n'
+              '  selected stage\'s entry - verify with `measure`. See PROTOCOL.md.')
         dbn = paired(mem, 0xA9)
         if dbn is not None:
             print(f'\nDebounce: {dbn} ms')
@@ -259,8 +259,8 @@ def main():
         mem = ee_dump(fd, [(0x00, 0x2B)])
         stage = cur_stage(mem)
         stages = decode_cpi(mem)
-        rec = next((s['raw'] for s in stages if s['slot'] == stage), None)
-        print(f'stage {stage}, raw record ' + (' '.join(f'{b:02x}' for b in rec) if rec else '?'))
+        cpi = next((s['x'] for s in stages if s['slot'] == stage), None)
+        print(f'selected stage {stage}, stored as {cpi} cpi')
         print('Move the mouse in one straight line a distance you can measure, then stop.')
         mfd = os.open(mdev, os.O_RDONLY | os.O_NONBLOCK)
         while select.select([mfd], [], [], 0)[0]:
@@ -283,7 +283,9 @@ def main():
                 sys.exit('no movement seen')
         dist = (cx ** 2 + cy ** 2) ** 0.5
         print(f'counts: dx={cx} dy={cy}  (magnitude {dist:.0f})')
-        print('Divide by the distance you moved (in inches) to get the true CPI.')
+        print('Actual cpi = counts / (distance moved in inches), i.e. counts / (cm / 2.54).')
+        if cpi:
+            print(f'For {cpi} cpi that is {dist / cpi * 2.54:.1f} cm - compare with what you moved.')
 
     else:
         sys.exit(f'usage: {sys.argv[0]} [battery|raw|watch|config|backup <file>|measure]')
