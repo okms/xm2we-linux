@@ -256,11 +256,8 @@ def main():
         mdev = find_mouse()
         if not mdev:
             sys.exit('could not find the pointer interface')
-        mem = ee_dump(fd, [(0x00, 0x2B)])
-        stage = cur_stage(mem)
-        stages = decode_cpi(mem)
-        cpi = next((s['x'] for s in stages if s['slot'] == stage), None)
-        print(f'selected stage {stage}, stored as {cpi} cpi')
+        # Measure FIRST: the stroke is what wakes the mouse, and the EEPROM cannot be
+        # read while it sleeps. Reading the stage up front just times out.
         print('Move the mouse in one straight line a distance you can measure, then stop.')
         mfd = os.open(mdev, os.O_RDONLY | os.O_NONBLOCK)
         while select.select([mfd], [], [], 0)[0]:
@@ -283,6 +280,13 @@ def main():
                 sys.exit('no movement seen')
         dist = (cx ** 2 + cy ** 2) ** 0.5
         print(f'counts: dx={cx} dy={cy}  (magnitude {dist:.0f})')
+        try:                                   # mouse is awake now, so this will answer
+            mem = ee_dump(fd, [(0x00, 0x2B)])
+            stage = cur_stage(mem)
+            cpi = next((s['x'] for s in decode_cpi(mem) if s['slot'] == stage), None)
+            print(f'selected stage {stage}, stored as {cpi} cpi')
+        except IOError:
+            stage = cpi = None
         print('Actual cpi = counts / (distance moved in inches), i.e. counts / (cm / 2.54).')
         if cpi:
             print(f'For {cpi} cpi that is {dist / cpi * 2.54:.1f} cm - compare with what you moved.')
