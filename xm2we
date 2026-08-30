@@ -162,16 +162,17 @@ def decode_keys(mem):
                     'ok': crc == ck(typ, code, param)})
     return out
 
-def cur_stage(mem):
-    """Current CPI stage from the header bitmask at 0x00.
+def polling_rate(mem):
+    """Polling rate from the header one-hot mask at 0x00.
 
-    Confirmed against the mouse's own DPI-button blink count: the field is a
-    one-hot mask, MSB first - 0x08 = stage 1, 0x04 = 2, 0x02 = 3, 0x01 = 4.
+    Verified by measuring HID report timing: 0x08=125, 0x04=250, 0x02=500,
+    0x01=1000 Hz, i.e. rate = 1000 // mask. The button on the mouse cycles this
+    field - it does NOT change the CPI stage.
     """
     v = paired(mem, 0x00)
     if v is None or v == 0 or (v & (v - 1)):        # must be exactly one bit
         return None
-    return 5 - v.bit_length()
+    return 1000 // v
 
 def paired(mem, addr):
     """Records stored as value followed by its 0x55-complement. None if it doesn't check."""
@@ -222,14 +223,15 @@ def main():
             pass
     elif arg == 'config':
         mem = ee_dump(fd, CFG_RANGES)
-        cur = cur_stage(mem)
-        print('Stored CPI table:')
+        hz = polling_rate(mem)
+        if hz:
+            print(f'Polling rate: {hz} Hz')
+        print('\nStored CPI table:')
         for s in decode_cpi(mem):
-            mark = ' <- selected stage' if cur is not None and s['slot'] == cur else ''
             xy = f"{s['x']}" if s['x'] == s['y'] else f"{s['x']}x{s['y']}"
-            print(f"  {s['slot']}: {xy:>11} cpi{'' if s['ok'] else '  [BAD CHECKSUM]'}{mark}")
-        print('  note: this is the stored table. The mouse does not necessarily apply the\n'
-              '  selected stage\'s entry - verify with `measure`. See PROTOCOL.md.')
+            print(f"  {s['slot']}: {xy:>11} cpi{'' if s['ok'] else '  [BAD CHECKSUM]'}")
+        print('  note: slot 1 is the CPI actually in use. Whether the other slots are\n'
+              '  reachable depends on the CPI Stages count. See PROTOCOL.md.')
         dbn = paired(mem, 0xA9)
         if dbn is not None:
             print(f'\nDebounce: {dbn} ms')
@@ -282,11 +284,10 @@ def main():
         print(f'counts: dx={cx} dy={cy}  (magnitude {dist:.0f})')
         try:                                   # mouse is awake now, so this will answer
             mem = ee_dump(fd, [(0x00, 0x2B)])
-            stage = cur_stage(mem)
-            cpi = next((s['x'] for s in decode_cpi(mem) if s['slot'] == stage), None)
-            print(f'selected stage {stage}, stored as {cpi} cpi')
+            cpi = next((s['x'] for s in decode_cpi(mem) if s['slot'] == 1), None)
+            print(f'CPI slot 1 (the one in use) stores {cpi} cpi')
         except IOError:
-            stage = cpi = None
+            cpi = None
         print('Actual cpi = counts / (distance moved in inches), i.e. counts / (cm / 2.54).')
         if cpi:
             print(f'For {cpi} cpi that is {dist / cpi * 2.54:.1f} cm - compare with what you moved.')

@@ -81,10 +81,23 @@ Map, taken verbatim from the vendor binary's trace strings:
 | `0xA0-0xB4` | LOD, debounce, report rate |
 | `0x100+`    | combo/macro key data (`ff` when unused) |
 
-**Current CPI stage** (header `0x00`) is a **one-hot bitmask, MSB first**: `0x08` = stage 1,
-`0x04` = 2, `0x02` = 3, `0x01` = 4 — so `stage = 5 - v.bit_length()`. Confirmed against the
-mouse's own DPI-button blink count for all four stages. It is *not* a plain index; reading it
-as one gets the stage order exactly backwards.
+**Header `0x00` is the POLLING RATE**, not the CPI stage. It is a one-hot mask and
+`rate = 1000 // mask`:
+
+| mask | blinks | rate |
+|---|---|---|
+| `0x08` | 1 | 125 Hz |
+| `0x04` | 2 | 250 Hz |
+| `0x02` | 3 | 500 Hz |
+| `0x01` | 4 | 1000 Hz |
+
+Verified by measuring HID report timing (`probe/polling_rate.py`): the field read `0x04` while
+reports arrived every 4.00 ms (250 Hz); one press of the mouse's button moved it to `0x02` and
+the reports switched to exactly 2.00 ms (500 Hz).
+
+**The button on the mouse cycles polling rate. It does not change the CPI stage.** This matters
+because the blink count is easily mistaken for a CPI stage indicator - it is not, and reading it
+as one produces a chain of false conclusions about CPI (see the git history of this file).
 
 The `mul` byte packs the CPI high bits and the multipliers, it is not a plain flag:
 
@@ -112,17 +125,11 @@ reads back byte-identical, survives a power cycle, and **changes the pointer spe
 - no apply step, no power cycle needed. There is no separate commit opcode: the vendor's own
 "Set DPI" routine is its `WriteEEPROM` function and nothing more.
 
-**The firmware applies slot 1 only.** Establishing this took a controlled sequence:
-
-| slot 1 | slot 4 | selected stage | observed |
-|---|---|---|---|
-| 1600 | **400** | 4 | no change, even after a power cycle |
-| **400** | 400 | 4 | immediately sluggish |
-
-Writing slot 4 does nothing whatever stage is selected; writing slot 1 takes effect at once. So
-CPI is settable today by writing `0x0C`, but per-stage CPI is not available - the stage selector
-does not drive the sensor. Presumably an "active stage count" field governs this; it has not
-been located.
+**CPI slot 1 (`0x0C`) is the CPI in use** - writing it changes pointer speed immediately, with
+no apply step and no power cycle. Writing slots 2-4 has no observable effect, but note this was
+only ever tested while cycling the *polling rate* button, which never changes the CPI stage. The
+vendor UI exposes a "CPI Stages" count of 1-4; if that is set to 1, slots 2-4 are simply unused.
+Whether they can be reached from Linux, and where the stage count is stored, is unresolved.
 
 **The selected stage does not choose the record.** On the hardware tested, the
 stage bitmask cycled correctly through all four stages while the *applied* CPI stayed constant

@@ -37,6 +37,8 @@ Without the udev rule the tool needs `sudo`, because it opens the receiver's `hi
 | `xm2we backup F` | dump the raw config EEPROM to a file |
 | `xm2we measure` | count movement over one stroke, to check the CPI decode against reality |
 
+`probe/polling_rate.py` measures the true polling rate from HID report timing.
+
 The receiver's `hidraw` node is found automatically by USB id **and** by matching the vendor
 collection in the HID report descriptor, so it does not care which `/dev/hidrawN` number the
 kernel assigned this boot.
@@ -70,10 +72,10 @@ Battery reading works and is verified on real hardware, charging included.
 - [x] offline detection — `0x03` data byte goes to `0`
 - [x] reading the config EEPROM (opcode `0x08`), CPI table, debounce, button map
 - [x] CPI encoding `(x+1)*50` — confirmed against a ruler-measured stroke (predicted 1600, measured 1580)
-- [x] current CPI stage — a one-hot bitmask, verified against the DPI-button blink count
+- [x] polling rate — header `0x00`, one-hot mask, verified by measuring report timing
 - [x] **writing CPI** — write slot 1 (EEPROM `0x0C`) and it takes effect immediately
-- [ ] per-stage CPI — the firmware applies slot 1 regardless of the selected stage; the field
-      that would restore normal stage behaviour has not been located
+- [ ] CPI stages 2-4 — slot 1 is what's in use; the "CPI Stages" count field has not been found
+- [ ] setting polling rate from Linux (the field is identified, writing it is untested)
 - [ ] *writing* config — opcode `0x07` is EEPROM write, deliberately not implemented yet
 
 **The mouse sleeps after ~4 s idle**, and reading the config needs a real round-trip to it, so
