@@ -1,7 +1,8 @@
 # xm2we-linux
 
-Read the **battery level** of an [Endgame Gear XM2we](https://endgamegear.com/products/xm2we-wireless-gaming-mouse)
-wireless mouse on Linux, over its 2.4 GHz dongle.
+Read the **battery level** — and the rest of the configuration — of an
+[Endgame Gear XM2we](https://endgamegear.com/products/xm2we-wireless-gaming-mouse) wireless
+mouse on Linux, over its 2.4 GHz dongle.
 
 The XM2we has no Linux support: libratbag, Piper and Solaar all have no Endgame Gear entry,
 and the vendor ships a Windows-only configuration tool. This is a small, dependency-free
@@ -33,7 +34,7 @@ Without the udev rule the tool needs `sudo`, because it opens the receiver's `hi
 | `xm2we battery` | battery percentage, with a charging indicator |
 | `xm2we watch`   | poll every 30 s, one line per reading |
 | `xm2we raw`     | dump the raw reply to each known getter opcode |
-| `xm2we config`  | decode the on-mouse config: CPI stages, debounce, button map |
+| `xm2we config`  | decode the on-mouse config: polling rate, CPI table, debounce, button map |
 | `xm2we backup F` | dump the raw config EEPROM to a file |
 | `xm2we measure` | count movement over one stroke, to check the CPI decode against reality |
 
@@ -60,8 +61,8 @@ in:  [0]=0x09  [1]=opcode  [5]=data_len     [6..]=data
 checksum = (0x55 - sum(bytes[0..15])) & 0xFF
 ```
 
-Opcode `0x04` returns `[percent, charging]`. See [PROTOCOL.md](PROTOCOL.md) for the full
-findings, including the button/CPI opcodes that are identified but **not yet implemented**.
+Opcode `0x04` returns `[percent, charging]`; `0x08` reads and `0x07` writes the config EEPROM.
+See [PROTOCOL.md](PROTOCOL.md) for the full findings, including what remains unsolved.
 
 ## Status
 
@@ -76,7 +77,7 @@ Battery reading works and is verified on real hardware, charging included.
 - [x] **writing CPI** — write slot 1 (EEPROM `0x0C`) and it takes effect immediately
 - [ ] CPI stages 2-4 — slot 1 is what's in use; the "CPI Stages" count field has not been found
 - [ ] setting polling rate from Linux (the field is identified, writing it is untested)
-- [ ] *writing* config — opcode `0x07` is EEPROM write, deliberately not implemented yet
+- [ ] button remapping — only `type 0x01` (plain mouse buttons) is decoded
 
 **The mouse sleeps after ~4 s idle**, and reading the config needs a real round-trip to it, so
 `config`/`backup` wait for it to wake and will tell you to move the mouse if it stays asleep.
@@ -96,9 +97,15 @@ Reports from other XM2we units are welcome.
 ## How this was worked out
 
 The protocol was recovered by disassembling the vendor's Windows configuration tool to find the
-framing and opcodes, then confirming every step against real hardware. The decisive detail: the
-vendor binary bounds-checks the `0x04` value with `cmp $0x64; ja` — it rejects anything above
-100, which is what identifies that byte as a percentage rather than a guess.
+framing and opcodes, then confirming every step against real hardware. The decisive detail for
+battery: the vendor binary bounds-checks the `0x04` value with `cmp $0x64; ja` — it rejects
+anything above 100, which identifies that byte as a percentage rather than a guess.
+
+Several readings that looked well-supported by the disassembly turned out to be wrong, and only
+physical measurement caught them — most importantly that the mouse's button cycles **polling
+rate**, not the CPI stage, which had quietly invalidated a whole line of CPI experiments. Stored
+checksums validating proves the record *boundaries* are right and nothing about what the fields
+mean. The git history keeps those corrections rather than tidying them away.
 
 `probe/` holds the throwaway scripts used during that investigation, kept because they are
 useful for anyone extending this to the unimplemented opcodes.
