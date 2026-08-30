@@ -1,0 +1,3 @@
+# Endgame Gear XM2we - allow the logged-in user to talk to the vendor HID channel
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3367", ATTRS{idProduct}=="1961", TAG+="uaccess"
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3367", ATTRS{idProduct}=="1960", TAG+="uaccess"

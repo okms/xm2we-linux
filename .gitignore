@@ -1,0 +1,8 @@
+# Never commit vendor material - proprietary, EULA-covered, not ours to redistribute
+*.exe
+ext/
+disasm.txt
+*.zip
+
+__pycache__/
+*.pyc

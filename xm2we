@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""
+xm2we - read battery level (and probe) an Endgame Gear XM2we via its 2.4GHz dongle.
+
+Protocol (reverse-engineered from the vendor XM2we Configuration Software v1.0):
+  Transport : HID feature report 0x08 (17 bytes) out, input report 0x09 (17 bytes) in,
+              on the interface exposing vendor usage page 0xFF02 / usage 0x02.
+  Framing   : [0]=report id, [1]=opcode, [2..15]=payload, [16]=checksum
+  Checksum  : (0x55 - sum(bytes[0..15])) & 0xFF
+  Reply     : [1]=opcode echo, [5]=data length, [6..]=data
+  Opcode 04 : battery -> data[0] = percent (0-100), data[1] = charging flag
+"""
+import fcntl, os, select, sys, time, glob
+
+VID, PIDS = 0x3367, (0x1961, 0x1960)          # 1961 = dongle, 1960 = wired
+MARKER = bytes([0x06, 0x02, 0xff, 0x09, 0x02, 0xa1, 0x01, 0x85, 0x08])  # FF02/usage2, report 8
+
+def _IOC(d, t, nr, size): return (d << 30) | (size << 16) | (ord(t) << 8) | nr
+def HIDIOCSFEATURE(n):    return _IOC(3, 'H', 0x06, n)
+
+def find_device():
+    """Return the hidraw path carrying the vendor command collection."""
+    for path in sorted(glob.glob('/sys/class/hidraw/hidraw*')):
+        try:
+            uevent = open(os.path.join(path, 'device/uevent')).read()
+            desc   = open(os.path.join(path, 'device/report_descriptor'), 'rb').read()
+        except OSError:
+            continue
+        for pid in PIDS:
+            if f'HID_ID=0003:{VID:08X}:{pid:08X}' in uevent and MARKER in desc:
+                return '/dev/' + os.path.basename(path)
+    return None
+
+def frame(opcode, payload=b''):
+    b = bytearray(17)
+    b[0], b[1] = 0x08, opcode
+    b[2:2 + len(payload)] = payload
+    b[16] = (0x55 - sum(b[0:16])) & 0xFF
+    return bytes(b)
+
+def valid(resp):
+    return len(resp) == 17 and (sum(resp) & 0xFF) == 0x55
+
+def query(fd, opcode, payload=b'', timeout=1.0, retries=3):
+    for _ in range(retries):
+        while select.select([fd], [], [], 0)[0]:            # drain stale input
+            try: os.read(fd, 64)
+            except OSError: break
+        fcntl.ioctl(fd, HIDIOCSFEATURE(17), bytearray(frame(opcode, payload)), True)
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if select.select([fd], [], [], 0.1)[0]:
+                try: resp = os.read(fd, 64)
+                except OSError: continue
+                if valid(resp) and resp[1] == opcode:
+                    return resp
+    return None
+
+def battery(fd):
+    r = query(fd, 0x04)
+    if r is None:
+        return None
+    n = r[5]
+    if n < 1 or r[6] > 100:
+        return None
+    return r[6], (r[7] if n > 1 else 0)
+
+def main():
+    dev = find_device()
+    if not dev:
+        sys.exit('XM2we receiver not found (is the dongle plugged in?)')
+    try:
+        fd = os.open(dev, os.O_RDWR | os.O_NONBLOCK)
+    except PermissionError:
+        sys.exit(f'{dev}: permission denied - run with sudo or install the udev rule')
+
+    arg = sys.argv[1] if len(sys.argv) > 1 else 'battery'
+
+    if arg == 'battery':
+        link = query(fd, 0x03)
+        if link is None or link[6] == 0:
+            sys.exit('mouse is offline - move it or switch it on')
+        b = battery(fd)
+        if b is None:
+            sys.exit('no valid battery reply')
+        pct, chg = b
+        bar = '#' * (pct // 5) + '.' * (20 - pct // 5)
+        print(f'XM2we  [{bar}] {pct}%{"  (charging)" if chg else ""}')
+    elif arg == 'raw':
+        for op in (0x03, 0x04, 0x0f):
+            r = query(fd, op)
+            print(f'0x{op:02x} -> ' + (' '.join(f'{x:02x}' for x in r) if r else '(no reply)'))
+    elif arg == 'watch':
+        try:
+            while True:
+                b = battery(fd)
+                stamp = time.strftime('%H:%M:%S')
+                print(f'{stamp}  {b[0]}%  charging={b[1]}' if b else f'{stamp}  offline', flush=True)
+                time.sleep(30)
+        except KeyboardInterrupt:
+            pass
+    else:
+        sys.exit(f'usage: {sys.argv[0]} [battery|raw|watch]')
+
+if __name__ == '__main__':
+    main()

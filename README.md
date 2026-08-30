@@ -1,0 +1,90 @@
+# xm2we-linux
+
+Read the **battery level** of an [Endgame Gear XM2we](https://endgamegear.com/products/xm2we-wireless-gaming-mouse)
+wireless mouse on Linux, over its 2.4 GHz dongle.
+
+The XM2we has no Linux support: libratbag, Piper and Solaar all have no Endgame Gear entry,
+and the vendor ships a Windows-only configuration tool. This is a small, dependency-free
+Python script that speaks the mouse's vendor HID protocol directly.
+
+```console
+$ xm2we battery
+XM2we  [###################.] 95%
+```
+
+## Install
+
+Requires Python 3 and nothing else.
+
+```sh
+install -m755 xm2we ~/.local/bin/xm2we
+
+# optional: talk to the mouse without root
+sudo cp udev/70-xm2we.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=hidraw
+```
+
+Without the udev rule the tool needs `sudo`, because it opens the receiver's `hidraw` node.
+
+## Usage
+
+| Command | Description |
+|---|---|
+| `xm2we battery` | battery percentage, with a charging indicator |
+| `xm2we watch`   | poll every 30 s, one line per reading |
+| `xm2we raw`     | dump the raw reply to each known getter opcode |
+
+The receiver's `hidraw` node is found automatically by USB id **and** by matching the vendor
+collection in the HID report descriptor, so it does not care which `/dev/hidrawN` number the
+kernel assigned this boot.
+
+## Accuracy
+
+The XM2we has **no fuel-gauge IC** — the percentage is derived from battery voltage. Expect it
+to sit at 100% for a long time and then move in jumps. This is a property of the hardware, not
+of this tool; the vendor's own software is no better.
+
+## Protocol
+
+Commands are HID **feature report `0x08`**; replies arrive as **input report `0x09`** on the
+interface exposing vendor usage page `0xFF02` / usage `0x02`.
+
+```
+out: [0]=0x08  [1]=opcode  [2..15]=payload  [16]=checksum
+in:  [0]=0x09  [1]=opcode  [5]=data_len     [6..]=data
+checksum = (0x55 - sum(bytes[0..15])) & 0xFF
+```
+
+Opcode `0x04` returns `[percent, charging]`. See [PROTOCOL.md](PROTOCOL.md) for the full
+findings, including the button/CPI opcodes that are identified but **not yet implemented**.
+
+## Status
+
+Battery reading works and is verified on real hardware. Not yet exercised:
+
+- [ ] the charging flag (only ever observed as `0`)
+- [ ] the offline path (`0x03` returning `0`)
+- [ ] CPI configuration (opcode `0x08`, identified, unverified)
+- [ ] button remapping (opcode `0x07`, identified, unverified)
+
+Reports from other XM2we units are welcome — especially the raw output of `xm2we raw` while
+charging.
+
+## How this was worked out
+
+The protocol was recovered by disassembling the vendor's Windows configuration tool to find the
+framing and opcodes, then confirming every step against real hardware. The decisive detail: the
+vendor binary bounds-checks the `0x04` value with `cmp $0x64; ja` — it rejects anything above
+100, which is what identifies that byte as a percentage rather than a guess.
+
+`probe/` holds the throwaway scripts used during that investigation, kept because they are
+useful for anyone extending this to the unimplemented opcodes.
+
+**No vendor files are redistributed here.** The installer, the extracted application and its
+disassembly are deliberately excluded (see `.gitignore`); reproduce them from the vendor's own
+[download page](https://endgamegear.com/pages/xm2we-downloads) if you want to continue the work.
+This is interoperability documentation, not a copy of anyone's software.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
