@@ -71,16 +71,18 @@ Battery reading works and is verified on real hardware, charging included.
 - [x] reading the config EEPROM (opcode `0x08`), CPI table, debounce, button map
 - [x] CPI encoding `(x+1)*50` — confirmed against a ruler-measured stroke (predicted 1600, measured 1580)
 - [x] current CPI stage — a one-hot bitmask, verified against the DPI-button blink count
-- [ ] which stored entry the firmware actually applies — the selected stage does **not** reliably
-      select the record; see PROTOCOL.md
+- [x] **writing CPI** — write slot 1 (EEPROM `0x0C`) and it takes effect immediately
+- [ ] per-stage CPI — the firmware applies slot 1 regardless of the selected stage; the field
+      that would restore normal stage behaviour has not been located
 - [ ] *writing* config — opcode `0x07` is EEPROM write, deliberately not implemented yet
 
 **The mouse sleeps after ~4 s idle**, and reading the config needs a real round-trip to it, so
 `config`/`backup` wait for it to wake and will tell you to move the mouse if it stays asleep.
 `battery` is unaffected — the receiver answers that from cache even while the mouse sleeps.
 
-Everything this tool does is **read-only**. `0x07` (EEPROM write) is understood but unused;
-take a `backup` before anyone implements it.
+The `xm2we` tool itself is **read-only**. Writing lives separately in `probe/ee_write.py`,
+which refuses addresses outside the config region, reads the target first and verifies by
+reading back. Take a `backup` before using it.
 
 **While charging** the mouse stays on the 2.4 GHz link — it does not switch to wired mode, and
 no `3367:1960` device appears. Plugging the cable in does cause a brief link drop before it

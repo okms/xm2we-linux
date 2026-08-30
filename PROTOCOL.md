@@ -101,7 +101,30 @@ hardware (`0f`, `1f`, `3f`) map exactly onto the vendor's documented factory def
 (800/1600/3200, with 400 = `07`); and the one slot the owner had changed decoded to the value
 they said they set.
 
-**But the selected stage does not necessarily choose the record.** On the hardware tested, the
+### Writing CPI (opcode 0x07)
+
+Same frame as the read, plus data:
+
+    [1]=0x07  [2]=0  [3..4]=address BE16  [5]=length  [6..]=data
+
+Confirmed end to end on hardware: writing `07 07 00 47` (400 cpi) to `0x0C` is acknowledged,
+reads back byte-identical, survives a power cycle, and **changes the pointer speed immediately**
+- no apply step, no power cycle needed. There is no separate commit opcode: the vendor's own
+"Set DPI" routine is its `WriteEEPROM` function and nothing more.
+
+**The firmware applies slot 1 only.** Establishing this took a controlled sequence:
+
+| slot 1 | slot 4 | selected stage | observed |
+|---|---|---|---|
+| 1600 | **400** | 4 | no change, even after a power cycle |
+| **400** | 400 | 4 | immediately sluggish |
+
+Writing slot 4 does nothing whatever stage is selected; writing slot 1 takes effect at once. So
+CPI is settable today by writing `0x0C`, but per-stage CPI is not available - the stage selector
+does not drive the sensor. Presumably an "active stage count" field governs this; it has not
+been located.
+
+**The selected stage does not choose the record.** On the hardware tested, the
 stage bitmask cycled correctly through all four stages while the *applied* CPI stayed constant
 at the slot-1 value — measured as ~6800-7000 counts for an identical stroke at every stage, with
 no 2x or 4x step, even though slots 2 and 4 store 800 and 3200. So the stored table is decoded
