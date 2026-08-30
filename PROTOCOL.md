@@ -36,6 +36,12 @@ Getters (payload all zero — safe to send):
 | `0x04` | `[pct, chg]` | **battery**: percent 0–100, charging flag |
 | `0x0F` | `[1]` | current profile |
 
+Both `0x04` data bytes are confirmed on hardware: inserting a USB-C charging cable flips
+`data[1]` from `0` to `1` while `data[0]` keeps reporting the percentage. The mouse remains on
+the 2.4 GHz link while charging (no `3367:1960` wired device enumerates), but the link drops
+briefly at the moment of insertion — during which `0x03` reads `0` while `0x04` still returns
+good data. Read the battery before consulting the link, not after.
+
 The vendor app validates the `0x04` percent with `cmp $0x64; ja` (reject > 100) — this is
 what confirms byte[6] is a percentage.
 

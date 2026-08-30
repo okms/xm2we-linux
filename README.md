@@ -60,15 +60,20 @@ findings, including the button/CPI opcodes that are identified but **not yet imp
 
 ## Status
 
-Battery reading works and is verified on real hardware. Not yet exercised:
+Battery reading works and is verified on real hardware, charging included.
 
-- [ ] the charging flag (only ever observed as `0`)
-- [ ] the offline path (`0x03` returning `0`)
+- [x] battery percentage (opcode `0x04`, data byte 0)
+- [x] charging flag — data byte 1 goes to `1` on cable insert
+- [x] offline detection — `0x03` data byte goes to `0`
 - [ ] CPI configuration (opcode `0x08`, identified, unverified)
 - [ ] button remapping (opcode `0x07`, identified, unverified)
 
-Reports from other XM2we units are welcome — especially the raw output of `xm2we raw` while
-charging.
+**While charging** the mouse stays on the 2.4 GHz link — it does not switch to wired mode, and
+no `3367:1960` device appears. Plugging the cable in does cause a brief link drop before it
+re-associates, so `xm2we battery` deliberately reads the battery *before* checking the link;
+otherwise it would report "offline" at the exact moment you plug in.
+
+Reports from other XM2we units are welcome.
 
 ## How this was worked out
 

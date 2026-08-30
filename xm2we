@@ -77,15 +77,22 @@ def main():
     arg = sys.argv[1] if len(sys.argv) > 1 else 'battery'
 
     if arg == 'battery':
-        link = query(fd, 0x03)
-        if link is None or link[6] == 0:
-            sys.exit('mouse is offline - move it or switch it on')
+        # Ask for the battery *first*. The reading stays valid while the 2.4GHz link
+        # is momentarily down - which is exactly what happens the instant a charging
+        # cable is plugged in. Checking the link first would blind us right then.
         b = battery(fd)
         if b is None:
+            link = query(fd, 0x03)
+            if link is None or link[6] == 0:
+                sys.exit('mouse is offline - move it or switch it on')
             sys.exit('no valid battery reply')
         pct, chg = b
+        link = query(fd, 0x03)
+        note = '  (charging)' if chg else ''
+        if link is None or link[6] == 0:
+            note += '  (link down, last known)'
         bar = '#' * (pct // 5) + '.' * (20 - pct // 5)
-        print(f'XM2we  [{bar}] {pct}%{"  (charging)" if chg else ""}')
+        print(f'XM2we  [{bar}] {pct}%{note}')
     elif arg == 'raw':
         for op in (0x03, 0x04, 0x0f):
             r = query(fd, op)
