@@ -1,0 +1,9 @@
+namespace xm
+
+priv extern service Ui {
+    fn init_hid() -> i32 = "hid_init"
+}
+
+priv fn prepare_hid() needs { Ui } { let _ = Ui.init_hid() }
+
+priv fn access_hint() -> str { "Cannot open receiver · Check udev permissions" }

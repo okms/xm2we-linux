@@ -1,0 +1,14 @@
+namespace xm
+
+priv extern service Ui {
+    fn init_hid() -> i32 = "hid_init"
+    fn shared_devices(exclusive: i32) = "hid_darwin_set_open_exclusive"
+}
+
+priv fn prepare_hid() needs { Ui } {
+    // HIDAPI initialization resets the Darwin open mode to exclusive.
+    let _ = Ui.init_hid()
+    Ui.shared_devices(0)
+}
+
+priv fn access_hint() -> str { "Cannot open receiver · Check Input Monitoring, then relaunch" }

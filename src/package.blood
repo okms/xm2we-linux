@@ -1,0 +1,8 @@
+Package {
+    name: "xm"
+    ffi: Ffi {
+        symbols: ["hid_*"]
+        linux: Link { libs: ["hidapi-hidraw"] }
+        macos: Link { libs: ["hidapi"], frameworks: ["IOKit", "CoreFoundation"] }
+    }
+}
