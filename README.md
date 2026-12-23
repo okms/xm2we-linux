@@ -1,30 +1,73 @@
-# XM2we · BLOOD CLI
+# XM2we for macOS and Linux
 
-Read an Endgame Gear XM2we through its USB receiver on Linux or Apple Silicon macOS.
-The shared [BLOOD](https://github.com/anomalyco/blood) implementation handles
-HID discovery, report validation, profile decoding and offline inspection.
-The previous Linux Python tool is archived at [legacy/xm2we](legacy/xm2we).
+**A native mouse utility written in [BLOOD](https://github.com/anomalyco/blood).** Check the battery from the menu bar or system tray, tune the sensor, and change button assignments on an Endgame Gear XM2we through its 2.4 GHz receiver.
 
-## Build
+## Why BLOOD?
 
-Install Blood 0.0.19 with its matching standard library, Clang, Make and
-HIDAPI. On macOS use Homebrew HIDAPI or pass `HIDAPI_SRC=/path/to/hidapi-0.16.0`
-to Make. On Linux use the hidraw backend and the [udev rule](udev/70-xm2we.rules).
-Allow Input Monitoring on macOS if prompted.
+This project started as a Python battery reader for Linux. The goal was to bring the useful parts of the Windows configuration software to both desktops, with one implementation of the mouse protocol. BLOOD now handles HID reports, profile decoding, backups, editing, validation, rendering and the command line. The editor uses BLOOD UI and the BLOOD image package. There is no Python runtime or SDL dependency.
+
+The [platform adapters](platform) call AppKit on macOS and GTK/AppIndicator on Linux through BLOOD's foreign function interface. HIDAPI provides device access. BLOOD UI uses Metal on macOS and wgpu-native with Vulkan on Linux.
+
+## What you can do
+
+- **Check the mouse.** Open the Endgame Gear icon for battery, charging state, polling rate, active CPI and debounce. A sleeping mouse can leave the receiver reporting a last-known battery estimate.
+- **Tune the sensor.** Edit four stored CPI values in steps of 50 from 50 to 10,000. Each slider sets both axes. Choose 125, 250, 500 or 1000 Hz, 2–12 ms debounce, or 1 or 2 mm lift-off distance.
+- **Follow the hardware button.** The bottom button cycles polling rate. The CPI tab checks every second and the tray every two seconds while connected. The full menu refreshes every 30 seconds. Failed reads back off.
+- **Remap standard buttons.** Select a numbered target or a row. Standard mouse actions on buttons 2–5 can be reassigned. Primary click and the polling switch are protected.
+- **Inspect a backup offline.** The CLI decodes saved profiles without opening the receiver. The editor also has an offline preview.
+
+### Saving settings
+
+Choose **Configuration…**, make an edit, then select **Apply** and **Confirm**. The app checks the affected records against the mouse, writes a backup under `~/XM2we Backups`, and reads each record back after writing. **Revert** discards pending edits. It cannot undo an applied change. A failed multi-record write can leave a partial update.
+
+Slot 1 CPI changes have been verified on hardware. Other writes are experimental. Only enabled stages affect the device. Keep the mouse awake and use **Refresh** if the editor shows preview mode. The app does not flash firmware, edit macros or restore backups automatically.
+
+## Command line
+
+Use `build/xm2we` from the source build.
+
+| Argument | Action |
+| --- | --- |
+| `menu` (default) | Run the menu bar or tray utility |
+| `menu --once` | Print one desktop status snapshot to stderr |
+| `settings` | Open or focus the editor |
+| `settings --cpi` | Start a new editor on the CPI tab |
+| `battery` / `watch` | Read once or every 30 seconds |
+| `config` | Print the mouse profile |
+| `backup FILE` | Save the 320-byte EEPROM selection in hex |
+| `inspect FILE` | Decode a CLI backup or an editor backup offline |
+| `raw` | Print raw link, battery and profile replies |
+| `measure` | Count one stroke and compare it with the selected CPI |
+
+## Build from source
+
+Use BLOOD 0.0.19 with its matching standard library, Make and Clang with C23 support. Put `blood` on PATH or pass `BLOOD=/absolute/path/to/blood` to Make. The build fetches the locked BLOOD dependencies. The Windows installer is unnecessary.
+
+**Linux** requires GTK 3, Ayatana AppIndicator, HIDAPI, Vulkan, Wayland, XCB, xkbcommon, D-Bus, FreeType, fontconfig and HarfBuzz with their development headers, Clang, lld, curl, unzip and patchelf. The first command fetches and verifies wgpu-native v29 for x86-64. Skip it if you have a compatible system installation.
 
 ```sh
+make wgpu
 make check test all
-build/xm2we battery
-build/xm2we config
-build/xm2we backup profile.txt
-build/xm2we inspect profile.txt
+build/xm2we settings
 ```
 
-Wake the mouse before reading the profile. The receiver can report the
-last battery estimate even while the mouse sleeps. Use `watch` to print
-updates every 30 seconds, `raw` for report bytes and `measure` to count
-a single stroke. The CLI sends no configuration writes.
+**macOS** requires Apple Silicon and Xcode Command Line Tools. For a local build, install HIDAPI with Homebrew.
 
-See the [HID protocol](PROTOCOL.md) and [profile decoding notes](docs/protocol-research.md).
-The [research scripts](probe/README.md) include a separate EEPROM writer.
-The project code is [MIT licensed](LICENSE).
+```sh
+brew install hidapi
+make check test app
+open build/XM2we.app
+```
+
+For a self-contained Mac app, use a fresh build directory and `make HIDAPI_SRC=/path/to/hidapi-0.16.0 check test app`. This links HIDAPI statically and ad-hoc signs the local bundle. Run `make linux-archive` with the local wgpu library for a Linux archive.
+
+## Under the hood
+
+- [Architecture and validation](docs/architecture.md) covers the editor, event loop, write safeguards and packaging.
+- [Protocol](PROTOCOL.md) and [profile decoding](docs/protocol-research.md) explain the 17-byte HID reports and what was verified on hardware.
+- [Windows UI research](docs/windows.md) and [asset catalog](docs/assets.md) document how the two screens were reconstructed.
+- [Legacy CLI](legacy/xm2we) and [research scripts](probe/README.md) preserve the early Linux work. Some research tools can write directly to EEPROM.
+
+## License
+
+Independent project. The source code is [MIT licensed](LICENSE). Endgame Gear artwork and trademarks are covered separately in the [artwork notice](assets/NOTICE.md). See [third-party licenses](licenses).

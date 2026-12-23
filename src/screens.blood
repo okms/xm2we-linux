@@ -1,0 +1,143 @@
+namespace xm
+
+// All screen coordinates are in the skin's original 1020 × 700 space.
+priv fn control(mut v: View, x: i32, y: i32, name: str, active: bool) needs { ui.WindowHost, std.sys.Fs } {
+    art(mut v, "reset_nr", x, y)
+    if active { rect(mut v, x+1, y+1, 109, 25, 0xffc50b) }
+    label(mut v, x+11, y+5, name, if active { 0xff202020 } else { WHITE })
+}
+
+priv fn key_name(e: Editor, i: u64) -> str {
+    let a = 96 + i*4
+    if sum(e.draft[a..a+4]) != 85 { return "Unknown" }
+    let decoded = button(e.draft[a..a+4])
+    if !decoded.starts_with("type ") { return decoded }
+    "Type ${hex(e.draft[a])}  ·  ${hex(e.draft[a+1])} ${hex(e.draft[a+2])}"
+}
+
+priv fn keys(mut v: View, e: Editor) needs { ui.WindowHost, std.sys.Fs } {
+    art(mut v, "3501/mouse_nr", 390, 164)
+    let xs: Vec<i32> = [21, 502, 503, 22, 22, 22]
+    let ys: Vec<i32> = [100, 100, 147, 181, 222, 265]
+    label(mut v, 45, 188, "Button assignments", GOLD)
+    for i in 0..6 {
+        let y = 237 + i.to_i32()*50
+        if i == e.selected { rect(mut v, 36, y-9, 274, 38, 0x565656) }
+        let number = "number/number${i+1}"
+        art(mut v, number, 44, y)
+        if i == e.selected { rect(mut v, 390+xs[i], 184+ys[i], 18, 3, 0xffc50b) }
+        art(mut v, "button_nr", 72, y)
+        label(mut v, 80, y+1, key_name(e, i), WHITE)
+    }
+    label(mut v, 45, 555, "Button ${e.selected+1}", GOLD)
+    let a = 96 + 4*e.selected
+    let info = if e.selected == 0 { "Primary click is protected" } else if e.selected > 4 || e.draft[a] != 1 { "Device-specific action · Read only" } else { "Choose a mouse action" }
+    label(mut v, 45, 587, info, WHITE)
+    if !e.original.is_empty() {
+        label(mut v, 45, 615, "Record    ${hex(e.draft[a])}  ${hex(e.draft[a+1])}  ${hex(e.draft[a+2])}", DIM)
+    }
+    if e.binding {
+        v.overlay = true
+        let names = ["Left", "Right", "Middle", "Back", "Forward"]
+        let top = 257 + e.selected.to_i32()*50
+        rect(mut v, 72, top, 222, 130, 0x171717)
+        for i in 0..5 {
+            label(mut v, 82, top+5+i.to_i32()*26, names[i], WHITE)
+        }
+    }
+}
+
+priv fn cpi_page(mut v: View, e: Editor) needs { ui.WindowHost, std.sys.Fs } {
+    label(mut v, 46, 187, "CPI stages", GOLD)
+    for i in 0..4 {
+        let y = 231 + i.to_i32()*76
+        let a = 12 + 4*i
+        let colors: Vec<u32> = [0x438eff, 0x37d276, 0xffdf42, 0xf05252]
+        let c = 44 + 4*i
+        let rgb = if sum(e.draft[c..c+4]) == 85 { (e.draft[c].to_u32() << 16) | (e.draft[c+1].to_u32() << 8) | e.draft[c+2].to_u32() } else { colors[i] }
+        rect(mut v, 48, y+10, 5, 31, rgb)
+        label(mut v, 65, y+17, "${i+1}", WHITE)
+        let row = y + 17
+        let raw = e.draft[a]
+        let cpi = cpi_value(raw, e.draft[a+2])
+        let vertical = cpi_value(e.draft[a+1], e.draft[a+2] >> 4)
+        let pos = if raw > 199 { 379 } else { raw.to_i32()*379/199 }
+        art(mut v, "dpibar_nr", 103, row+6)
+        rect(mut v, 104, row+7, pos, 3, 0xffc50b)
+        art(mut v, "slider1", 103+pos, row+3)
+        if e.editing == 1+i {
+            rect(mut v, 500, row-1, 59, 20, 0x171717)
+            label(mut v, 504, row, "${e.input}|", WHITE)
+        } else { label(mut v, 504, row, "$cpi", WHITE) }
+        if cpi != vertical {
+            label(mut v, 103, row+18, "X $cpi · Y $vertical · Editing sets both axes", DIM)
+        }
+    }
+    label(mut v, 596, 187, "Polling rate", GOLD)
+    if !e.original.is_empty() && polling_hz(e.original) != polling_hz(e.draft) {
+        label(mut v, 745, 190, "Mouse: ${polling_hz(e.original)} Hz · Edit pending", DIM)
+    }
+    let rates: Vec<u64> = [125, 250, 500, 1000]
+    for i in 0..4 {
+        let x = 598+97*i.to_i32()
+        art(mut v, if polling_hz(e.draft) == rates[i] { "radio_dn" } else { "radio_nr" }, x, 239)
+        label(mut v, x+19, 236, "${rates[i]} Hz", WHITE)
+    }
+    label(mut v, 596, 310, "Debounce", GOLD)
+    art(mut v, "bar_nr", 600, 365)
+    if sum(e.draft[169..171]) == 85 {
+        let ms = e.draft[169]
+        if ms >= 2 && ms <= 12 { art(mut v, "slider2", 600+(ms.to_i32()-2)*25, 362) }
+        label(mut v, 894, 356, "$ms ms", WHITE)
+    } else { label(mut v, 894, 356, "—", WHITE) }
+    label(mut v, 596, 433, "Lift-off distance", GOLD)
+    if !e.original.is_empty() && !valid_lod(e.original[10..12]) {
+        label(mut v, 596, 465, "Unknown · Refresh to retry", DIM)
+    } else {
+        for i in 0..2 {
+            let x = 598 + 97*i.to_i32()
+            art(mut v, if e.draft[10] == (i+1).to_u8() { "radio_dn" } else { "radio_nr" }, x, 471)
+            label(mut v, x+19, 468, "${i+1} mm", WHITE)
+        }
+    }
+    label(mut v, 46, 577, if e.editing == 0 { "Click a value to enter CPI, or drag the slider" } else { "50 – 10,000 in steps of 50   ·   Enter to save   ·   Esc to cancel" }, WHITE)
+    label(mut v, 46, 603, stage_summary(e.draft), DIM)
+    label(mut v, 46, 628, "Stored presets outside the enabled count are inactive.", DIM)
+}
+
+priv fn draw(mut v: View, e: Editor) needs { ui.WindowHost, std.sys.Fs } {
+    art(mut v, if e.page == 0 { "key_nr" } else { "adv_nr" }, 0, 0)
+    art(mut v, if e.page == 0 { "navi1_dn" } else { "navi1_nr" }, 24, 106)
+    art(mut v, if e.page == 1 { "navi2_dn" } else { "navi2_nr" }, 218, 106)
+    label(mut v, 96, 120, "Key Settings", if e.page == 0 { GOLD } else { WHITE })
+    label(mut v, 290, 120, "CPI Settings", if e.page == 1 { GOLD } else { WHITE })
+    art(mut v, "help_nr", 894, 26)
+    art(mut v, "exit_nr", 968, 26)
+    if e.power.len() == 17 && e.power[5] > 0 && e.power[6] <= 100 {
+        let pct = e.power[6]
+        let img = if e.power[5] > 1 && e.power[7] != 0 { "power_charging" } else if pct == 0 { "power_empty" } else if pct == 100 { "power_full" } else { "power${(pct.to_u64()+24)/25}" }
+        art(mut v, img, 677, 119)
+        label(mut v, 724, 122, describe(e.power, e.link), WHITE)
+    } else { label(mut v, 840, 122, "No battery reading", DIM) }
+    if e.page == 0 { keys(mut v, e) } else { cpi_page(mut v, e) }
+    v.overlay = false
+    label(mut v, 24, 671, if dirty(e) && e.notice == "Settings read from mouse" { "Unsaved changes" } else { e.notice.clone() }, WHITE)
+    control(mut v, 642, 663, "Refresh", false)
+    control(mut v, 762, 663, "Revert", false)
+    control(mut v, 882, 663, "Apply", dirty(e))
+    if e.modal != 0 {
+        v.overlay = true
+        art(mut v, "msg_nr", 286, 273)
+        if e.modal == 1 {
+            label(mut v, 308, 289, "Apply changes to XM2we?", GOLD)
+            label(mut v, 308, 324, "Writes persistent settings. Keep the mouse awake.", WHITE)
+            label(mut v, 308, 347, "Only slot 1 CPI writes have been hardware-tested.", WHITE)
+        } else {
+            label(mut v, 308, 289, "XM2we Configuration", GOLD)
+            label(mut v, 308, 324, "Move the mouse and refresh to read live settings.", WHITE)
+            label(mut v, 308, 347, "Low debounce can cause double clicks. Try 8 ms.", WHITE)
+        }
+        control(mut v, 596, 383, if e.modal == 1 { "Confirm" } else { "Close" }, true)
+        if e.modal == 1 { control(mut v, 468, 383, "Cancel", false) }
+    }
+}

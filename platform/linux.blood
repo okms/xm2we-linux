@@ -1,9 +1,100 @@
 namespace xm
 
 priv extern service Ui {
-    fn init_hid() -> i32 = "hid_init"
+    fn spawn(command: std.ffi.CStr, pid_out: u64) -> i32 = "g_spawn_command_line_async"
+    fn init(argc: u64, argv: u64) -> i32 = "gtk_init_check"
+    fn indicator(id: std.ffi.CStr, icon: std.ffi.CStr, category: i32) -> u64 = "app_indicator_new"
+    fn icon(id: u64, name: std.ffi.CStr, description: std.ffi.CStr) = "app_indicator_set_icon_full"
+    fn separator() -> u64 = "gtk_separator_menu_item_new"
+    fn visible(item: u64, state: i32) = "gtk_widget_set_visible"
+    fn sensitive(item: u64, state: i32) = "gtk_widget_set_sensitive"
+    fn active(id: u64, state: i32) = "app_indicator_set_status"
+    fn attach(id: u64, menu: u64) = "app_indicator_set_menu"
+    fn create() -> u64 = "gtk_menu_new"
+    fn item(text: std.ffi.CStr) -> u64 = "gtk_menu_item_new_with_label"
+    fn check(text: std.ffi.CStr) -> u64 = "gtk_check_menu_item_new_with_label"
+    fn checked(item: u64) -> i32 = "gtk_check_menu_item_get_active"
+    fn reset(item: u64, state: i32) = "gtk_check_menu_item_set_active"
+    fn title(item: u64, text: std.ffi.CStr) = "gtk_menu_item_set_label"
+    fn append(menu: u64, item: u64) = "gtk_menu_shell_append"
+    fn show(menu: u64) = "gtk_widget_show_all"
+    fn pending() -> i32 = "gtk_events_pending"
+    fn pump(wait: i32) -> i32 = "gtk_main_iteration_do"
 }
 
-priv fn prepare_hid() needs { Ui } { let _ = Ui.init_hid() }
+priv fn create_menu(icon: str) -> Vec<u64> needs { Ui } {
+    if Ui.init(0, 0) == 0 { return [] }
+    let id = Ui.indicator(c"xm2we", c"input-mouse", 0)
+    if !icon.is_empty() {
+        provide { std.mem.Arena } { Ui.icon(id, std.ffi.CStr.from_str(icon) ?? c"input-mouse", c"XM2we") }
+    }
+    let bar = Ui.create()
+    let status = Ui.item(c"XM2we")
+    let refresh = Ui.check(c"Refresh")
+    let quit = Ui.check(c"Quit")
+    Ui.append(bar, status)
+    Ui.sensitive(status, 0)
+    Ui.append(bar, Ui.separator())
+    let ui: Vec<u64> = [id, status, refresh, quit]
+    for _ in 0..4 {
+        let row = Ui.item(c"")
+        Ui.sensitive(row, 0)
+        Ui.append(bar, row)
+        ui.push(row)
+    }
+    Ui.append(bar, Ui.separator())
+    let configure = Ui.check(c"Configuration…")
+    ui.push(configure)
+    Ui.append(bar, configure)
+    Ui.append(bar, refresh)
+    Ui.append(bar, quit)
+    Ui.show(bar)
+    Ui.attach(id, bar)
+    Ui.active(id, 1)
+    show_settings(ui, settings_rows([]))
+    ui
+}
+
+priv fn begin_cycle() -> u64 needs { Ui } { 0 }
+priv fn end_cycle(pool: u64) needs { Ui } { let _ = pool }
+
+priv fn events(ui: [u64], wait_ms: u64) -> u8 needs { Ui, std.sys.Clock } {
+    if wait_ms > 0 && Ui.pending() == 0 {
+        std.sys.Clock.sleep(std.time.millis(if wait_ms > 200 { 200 } else { wait_ms.to_i64() }))
+    }
+    for _ in 0..32 {
+        if Ui.pending() == 0 { break }
+        let _ = Ui.pump(0)
+    }
+    if Ui.checked(ui[8]) != 0 { Ui.reset(ui[8], 0); return 3 }
+    if Ui.checked(ui[3]) != 0 { return 2 }
+    if Ui.checked(ui[2]) != 0 { Ui.reset(ui[2], 0); return 1 }
+    0
+}
+
+priv fn display(ui: [u64], detail: str) needs { Ui } {
+    provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str("XM2we  $detail") ?? c"XM2we"
+        Ui.title(ui[1], text)
+    }
+}
+
+priv fn prepare_hid() {}
 
 priv fn access_hint() -> str { "Cannot open receiver · Check udev permissions" }
+
+priv fn show_settings(ui: [u64], rows: Vec<str>) needs { Ui } {
+    provide { std.mem.Arena } {
+        for i in 0..4 {
+            Ui.title(ui[4+i], std.ffi.CStr.from_str(rows[i]) ?? c"")
+            Ui.visible(ui[4+i], if rows[i].is_empty() { 0 } else { 1 })
+        }
+    }
+}
+
+priv fn launch_settings(path: str) -> bool needs { Ui } {
+    provide { std.mem.Arena } {
+        let quoted = path.replace("'", "'\\''")
+        Ui.spawn(std.ffi.CStr.from_str("'$quoted' settings") ?? c"", 0) != 0
+    }
+}

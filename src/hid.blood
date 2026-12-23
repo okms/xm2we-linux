@@ -87,6 +87,34 @@ priv fn exchange(dev: u64, request: [u8], attempts: u64) -> Vec<u8> needs { Hid,
     exchange_timed(dev, request, attempts, if request[1] == 8 || request[1] == 7 { 300 } else { 1000 })
 }
 
+// The interactive loops each own one nonexclusive handle. A failed read
+// releases it so the next attempt can discover a reconnected receiver.
+priv struct Receiver { handle: u64 = 0 }
+
+priv fn disconnect(mut receiver: Receiver) needs { Hid } {
+    if receiver.handle != 0 { Hid.close(receiver.handle); receiver.handle = 0 }
+}
+
+priv fn connect(mut receiver: Receiver) -> bool needs { Hid, std.Unsafe } {
+    if receiver.handle != 0 { return true }
+    let dev = find(0xff02)
+    receiver.handle = dev.handle
+    dev.found
+}
+
+// Only read the two-byte rate record between full refreshes. Keep the UI
+// responsive if the receiver is present but the mouse has gone to sleep.
+priv fn read_rate(mut receiver: Receiver) -> Vec<u8> needs { Hid, std.Unsafe, std.sys.Clock } {
+    let _ = connect(mut receiver)
+    if receiver.handle == 0 { return [] }
+    let r = exchange_timed(receiver.handle, frame(8, 0, 2), 1, 35)
+    if r.len() != 17 || polling_hz(r[6..8]) == 0 {
+        disconnect(mut receiver)
+        return []
+    }
+    r.slice(6, 8)
+}
+
 priv fn exchange_timed(dev: u64, request: [u8], attempts: u64, timeout_ms: i32) -> Vec<u8> needs { Hid, std.sys.Clock } {
     let op = request[1]
     let addr = request[3].to_u64() * 256 + request[4].to_u64()

@@ -1,8 +1,28 @@
 namespace xm
 
+// AppKit's Objective-C ABI on arm64. Keep each message's argument types explicit.
 priv extern service Ui {
     fn init_hid() -> i32 = "hid_init"
     fn shared_devices(exclusive: i32) = "hid_darwin_set_open_exclusive"
+    fn cls(name: std.ffi.CStr) -> u64 = "objc_getClass"
+    fn sel(name: std.ffi.CStr) -> u64 = "sel_registerName"
+    fn symbol(obj: u64, sel: u64, name: u64, description: u64) -> u64 = "objc_msgSend"
+    fn object(obj: u64, sel: u64, arg: u64) -> u64 = "objc_msgSend"
+    fn open_url(obj: u64, sel: u64, url: u64) -> u8 = "objc_msgSend"
+    fn get(obj: u64, sel: u64) -> u64 = "objc_msgSend"
+    fn call(obj: u64, sel: u64) = "objc_msgSend"
+    fn set(obj: u64, sel: u64, arg: u64) = "objc_msgSend"
+    fn string(obj: u64, sel: u64, text: std.ffi.CStr) -> u64 = "objc_msgSend"
+    // NSSize is a pair of doubles in the arm64 Objective-C ABI.
+    fn size(obj: u64, sel: u64, width: f64, height: f64) = "objc_msgSend"
+    fn date(obj: u64, sel: u64, seconds: f64) -> u64 = "objc_msgSend"
+    fn status(obj: u64, sel: u64, length: f64) -> u64 = "objc_msgSend"
+    fn add(obj: u64, sel: u64, title: u64, action: u64, key: u64) -> u64 = "objc_msgSend"
+    fn event(obj: u64, sel: u64, mask: u64, date: u64, mode: u64, dequeue: u8) -> u64 = "objc_msgSend"
+}
+
+priv fn ns(s: std.ffi.CStr) -> u64 needs { Ui } {
+    Ui.string(Ui.cls(c"NSString"), Ui.sel(c"stringWithUTF8String:"), s)
 }
 
 priv fn prepare_hid() needs { Ui } {
@@ -11,4 +31,128 @@ priv fn prepare_hid() needs { Ui } {
     Ui.shared_devices(0)
 }
 
+priv fn create_menu(icon: str) -> Vec<u64> needs { Ui } {
+    let new_sel = Ui.sel(c"new")
+    let pool = Ui.get(Ui.cls(c"NSAutoreleasePool"), new_sel)
+    defer Ui.call(pool, Ui.sel(c"drain"))
+    let app = Ui.get(Ui.cls(c"NSApplication"), Ui.sel(c"sharedApplication"))
+    Ui.set(app, Ui.sel(c"setActivationPolicy:"), 1)
+    Ui.call(app, Ui.sel(c"finishLaunching"))
+    let bar = Ui.get(Ui.cls(c"NSStatusBar"), Ui.sel(c"systemStatusBar"))
+    let item = Ui.status(bar, Ui.sel(c"statusItemWithLength:"), -2.0)
+    let _ = Ui.get(item, Ui.sel(c"retain"))
+    let menu = Ui.get(Ui.cls(c"NSMenu"), new_sel)
+    let add = Ui.sel(c"addItemWithTitle:action:keyEquivalent:")
+    let status = Ui.add(menu, add, ns(c"XM2we"), 0, ns(c""))
+    let separator = Ui.sel(c"separatorItem")
+    Ui.set(menu, Ui.sel(c"addItem:"), Ui.get(Ui.cls(c"NSMenuItem"), separator))
+    let rows: Vec<u64> = []
+    for _ in 0..4 { rows.push(Ui.add(menu, add, ns(c"Checking…"), 0, ns(c""))) }
+    Ui.set(menu, Ui.sel(c"addItem:"), Ui.get(Ui.cls(c"NSMenuItem"), separator))
+    // A hidden switch receives performClick: so the shared loop can observe Refresh.
+    let toggle = Ui.get(Ui.cls(c"NSButton"), new_sel)
+    Ui.set(toggle, Ui.sel(c"setButtonType:"), 3)
+    let config_button = Ui.get(Ui.cls(c"NSButton"), new_sel)
+    Ui.set(config_button, Ui.sel(c"setButtonType:"), 3)
+    let config_item = Ui.add(menu, add, ns(c"Configuration…"), Ui.sel(c"performClick:"), ns(c","))
+    Ui.set(config_item, Ui.sel(c"setTarget:"), config_button)
+    let refresh = Ui.add(menu, add, ns(c"Refresh"), Ui.sel(c"performClick:"), ns(c"r"))
+    Ui.set(refresh, Ui.sel(c"setTarget:"), toggle)
+    let settings = Ui.get(Ui.cls(c"NSButton"), new_sel)
+    Ui.set(settings, Ui.sel(c"setButtonType:"), 3)
+    let permissions = Ui.add(menu, add, ns(c"Open Input Monitoring…"), Ui.sel(c"performClick:"), ns(c""))
+    Ui.set(permissions, Ui.sel(c"setTarget:"), settings)
+    let quit = Ui.add(menu, add, ns(c"Quit XM2we"), Ui.sel(c"terminate:"), ns(c"q"))
+    Ui.set(quit, Ui.sel(c"setTarget:"), app)
+    Ui.set(item, Ui.sel(c"setMenu:"), menu)
+    let button = Ui.get(item, Ui.sel(c"button"))
+    provide { std.mem.Arena } {
+        let image = Ui.object(Ui.get(Ui.cls(c"NSImage"), Ui.sel(c"alloc")), Ui.sel(c"initWithContentsOfFile:"), ns(std.ffi.CStr.from_str(icon) ?? c""))
+        if image != 0 {
+            Ui.size(image, Ui.sel(c"setSize:"), 18.0, 18.0)
+            // AppKit tints the logo's alpha mask for the current menu bar background.
+            Ui.set(image, Ui.sel(c"setTemplate:"), 1)
+            Ui.set(button, Ui.sel(c"setImage:"), image)
+            Ui.call(image, Ui.sel(c"release"))
+        } else {
+            Ui.set(button, Ui.sel(c"setImage:"), Ui.symbol(Ui.cls(c"NSImage"), Ui.sel(c"imageWithSystemSymbolName:accessibilityDescription:"), ns(c"computermouse"), ns(c"XM2we")))
+        }
+        Ui.set(button, Ui.sel(c"setImagePosition:"), 1)
+    }
+    let ui = [button, status, app, toggle, settings, permissions, rows[0], rows[1], rows[2], rows[3], config_button]
+    show_settings(ui, settings_rows([]))
+    ui
+}
+
+priv fn begin_cycle() -> u64 needs { Ui } {
+    Ui.get(Ui.cls(c"NSAutoreleasePool"), Ui.sel(c"new"))
+}
+
+priv fn end_cycle(pool: u64) needs { Ui } { Ui.call(pool, Ui.sel(c"drain")) }
+
+priv fn events(ui: [u64], wait_ms: u64) -> u8 needs { Ui, std.sys.Clock } {
+    let past = Ui.get(Ui.cls(c"NSDate"), Ui.sel(c"distantPast"))
+    let date = if wait_ms == 0 { past } else {
+        Ui.date(Ui.cls(c"NSDate"), Ui.sel(c"dateWithTimeIntervalSinceNow:"), wait_ms.to_f64()/1000.0)
+    }
+    let mode = ns(c"kCFRunLoopDefaultMode")
+    for _ in 0..32 {
+        let e = Ui.event(ui[2], Ui.sel(c"nextEventMatchingMask:untilDate:inMode:dequeue:"), std.u64.MAX, date, mode, 1)
+        if e == 0 { break }
+        date = past
+        Ui.set(ui[2], Ui.sel(c"sendEvent:"), e)
+    }
+    Ui.call(ui[2], Ui.sel(c"updateWindows"))
+    if Ui.get(ui[10], Ui.sel(c"state")) != 0 {
+        Ui.set(ui[10], Ui.sel(c"setState:"), 0)
+        return 3
+    }
+    if Ui.get(ui[4], Ui.sel(c"state")) != 0 {
+        Ui.set(ui[4], Ui.sel(c"setState:"), 0)
+        let url = Ui.object(Ui.cls(c"NSURL"), Ui.sel(c"URLWithString:"), ns(c"x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"))
+        let workspace = Ui.get(Ui.cls(c"NSWorkspace"), Ui.sel(c"sharedWorkspace"))
+        let _ = Ui.open_url(workspace, Ui.sel(c"openURL:"), url)
+    }
+    if Ui.get(ui[3], Ui.sel(c"state")) != 0 {
+        Ui.set(ui[3], Ui.sel(c"setState:"), 0)
+        return 1
+    }
+    0
+}
+
+priv fn display(ui: [u64], detail: str) needs { Ui } {
+    let pool = Ui.get(Ui.cls(c"NSAutoreleasePool"), Ui.sel(c"new"))
+    defer Ui.call(pool, Ui.sel(c"drain"))
+    provide { std.mem.Arena } {
+        let text = ns(std.ffi.CStr.from_str("XM2we  $detail") ?? c"XM2we")
+        Ui.set(ui[0], Ui.sel(c"setToolTip:"), text)
+        Ui.set(ui[5], Ui.sel(c"setHidden:"), if detail == access_hint() { 0 } else { 1 })
+        Ui.set(ui[1], Ui.sel(c"setTitle:"), text)
+    }
+}
+
 priv fn access_hint() -> str { "Cannot open receiver · Check Input Monitoring, then relaunch" }
+
+priv fn show_settings(ui: [u64], rows: Vec<str>) needs { Ui } {
+    let pool = Ui.get(Ui.cls(c"NSAutoreleasePool"), Ui.sel(c"new"))
+    defer Ui.call(pool, Ui.sel(c"drain"))
+    provide { std.mem.Arena } {
+        for i in 0..4 {
+            Ui.set(ui[6+i], Ui.sel(c"setTitle:"), ns(std.ffi.CStr.from_str(rows[i]) ?? c""))
+            Ui.set(ui[6+i], Ui.sel(c"setHidden:"), if rows[i].is_empty() { 1 } else { 0 })
+        }
+    }
+}
+
+priv fn launch_settings(path: str) -> bool needs { Ui } {
+    let pool = Ui.get(Ui.cls(c"NSAutoreleasePool"), Ui.sel(c"new"))
+    defer Ui.call(pool, Ui.sel(c"drain"))
+    provide { std.mem.Arena } {
+        let task = Ui.get(Ui.cls(c"NSTask"), Ui.sel(c"new"))
+        defer Ui.call(task, Ui.sel(c"release"))
+        let arg = Ui.object(Ui.cls(c"NSArray"), Ui.sel(c"arrayWithObject:"), ns(c"settings"))
+        Ui.set(task, Ui.sel(c"setArguments:"), arg)
+        Ui.set(task, Ui.sel(c"setLaunchPath:"), ns(std.ffi.CStr.from_str(path) ?? c""))
+        Ui.open_url(task, Ui.sel(c"launchAndReturnError:"), 0) != 0
+    }
+}

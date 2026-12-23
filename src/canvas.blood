@@ -1,0 +1,74 @@
+namespace xm
+
+// Blood UI's native frame API keeps the skin at its original point coordinates.
+// Image IDs belong to the window and are reused across redraws.
+@derive(Copy)
+priv struct Sprite { id: u32, w: f32, h: f32 }
+
+priv struct View {
+    host: u64
+    root: str
+    cache: Map<str, Sprite>
+    images: Vec<ui.engine.ImageInst>
+    runs: Vec<ui.engine.TextRun>
+    bytes: std.bytes.Bytes
+    overlay: bool = false
+    missing: bool = false
+}
+
+priv fn place(mut v: View, sprite: Sprite, x: i32, y: i32) {
+    let dest = ui.Rect { x: x.to_f32(), y: y.to_f32(), w: sprite.w, h: sprite.h }
+    v.images.push(ui.engine.image_inst(dest, ui.Rect.default(), ui.ImageId { raw: sprite.id },
+        if v.overlay { ui.engine.QUAD_OVERLAY } else { 0 }, 1.0))
+}
+
+priv fn rect(mut v: View, x: i32, y: i32, w: i32, h: i32, rgb: u32) needs { ui.WindowHost } {
+    if w <= 0 || h <= 0 { return }
+    let key = "#$rgb"
+    let sprite = v.cache.get(key) ?? Sprite { id: 0, w: 1.0, h: 1.0 }
+    if sprite.id == 0 {
+        let rgba: Vec<u8> = [(rgb >> 16).to_u8(), ((rgb >> 8) & 255).to_u8(), (rgb & 255).to_u8(), 255]
+        sprite.id = ui.WindowHost.image(v.host, 0, rgba, 1, 1).to_u32()
+        v.cache.insert(key, sprite)
+    }
+    place(mut v, Sprite { w: w.to_f32(), h: h.to_f32(), ..sprite }, x, y)
+}
+
+priv fn art(mut v: View, name: str, x: i32, y: i32) needs { ui.WindowHost, std.sys.Fs } {
+    let sprite = v.cache.get(name) ?? Sprite { id: 0, w: 0.0, h: 0.0 }
+    if sprite.id == 0 {
+        let bytes = std.sys.Fs.read(std.path.join(v.root, "$name.png")) ?? []
+        let png = image.png_decode(bytes, image.Caps { max_pixels: 1020*700 }, .Libpng) catch {
+            image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { v.missing = true; return }
+        }
+        let id = ui.WindowHost.image(v.host, 0, png.pixels, png.w.to_u64(), png.h.to_u64())
+        if id == 0 { v.missing = true; return }
+        sprite = Sprite { id: id.to_u32(), w: png.w.to_f32(), h: png.h.to_f32() }
+        v.cache.insert(name.clone(), sprite)
+    }
+    place(mut v, sprite, x, y)
+}
+
+priv const GOLD: u32 = 0xff0bc5ff
+priv const WHITE: u32 = 0xfff0f0f0
+priv const DIM: u32 = 0xffbcbcbc
+
+priv fn label(mut v: View, x: i32, y: i32, s: str, color: u32) {
+    let pt: f32 = if color == GOLD { 17.0 } else { 14.0 }
+    let dest = ui.Rect { x: x.to_f32(), y: y.to_f32(), w: (1020-x).to_f32(), h: pt+3.0 }
+    v.runs.push(ui.engine.text_run(dest, ui.Rect.default(), v.bytes.len().to_u32(), s.len().to_u32(),
+        pt, 0, if v.overlay { 128 } else { 0 }, (color & 255).to_u8(),
+        ((color >> 8) & 255).to_u8(), ((color >> 16) & 255).to_u8(), 255))
+    v.bytes.push_str(s)
+}
+
+priv fn present(mut v: View, e: Editor, offscreen: bool) needs { ui.WindowHost, std.sys.Fs } {
+    v.images.clear()
+    v.runs.clear()
+    v.bytes.clear()
+    v.overlay = false
+    draw(mut v, e)
+    // Paint once. Bit 0 requests continuous animation ticks, even for static content.
+    let flags: u64 = if offscreen { 2 | ui.PRESENT_OFFSCREEN } else { 2 }
+    let _ = ui.WindowHost.present_frame(v.host, [], [], [], v.runs, v.bytes.view_of(), [], v.images, [], flags, 0)
+}
