@@ -3,7 +3,7 @@
 Throwaway tools from the reverse-engineering session, kept for anyone continuing the work
 (see the unimplemented opcodes in [../PROTOCOL.md](../PROTOCOL.md)).
 
-Unlike `xm2we`, **these hardcode `/dev/hidraw9`** — check yours first:
+Unlike the app, **some scripts hardcode `/dev/hidraw9`** — check yours first:
 
 ```sh
 grep -l 3367 /sys/class/hidraw/hidraw*/device/uevent
@@ -20,4 +20,4 @@ grep -l 3367 /sys/class/hidraw/hidraw*/device/uevent
 | `poll04.py`  | poll the battery opcode |
 | `poll6.py`, `watch6.py` | watch feature report `0x06` for changes |
 
-All of these are read-only or send the vendor's own handshake. None write configuration.
+The scripts listed above do not write configuration. The separate `ee_write.py` can change EEPROM. Back up the device before using it.

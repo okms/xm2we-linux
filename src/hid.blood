@@ -1,0 +1,147 @@
+namespace xm
+
+// ABI prefix of hid_device_info through next on 64-bit Linux and macOS.
+@repr(C) @derive(Copy)
+priv struct Info {
+    path: u64
+    vendor: u16
+    product: u16
+    serial: u64
+    release: u16
+    maker: u64
+    name: u64
+    page: u16
+    usage: u16
+    interface_number: i32
+    next: u64
+}
+
+priv extern service Hid {
+    fn list(vendor: u16, product: u16) -> u64 = "hid_enumerate"
+    fn free_list(head: u64) = "hid_free_enumeration"
+    fn open(path: u64) -> u64 = "hid_open_path"
+    fn close(device: u64) = "hid_close"
+    fn send(device: u64, data: [u8]) -> i32 = "hid_send_feature_report"
+    fn read(device: u64, mut data: [u8], timeout: i32) -> i32 = "hid_read_timeout"
+}
+
+@derive(Copy)
+priv struct Discovery {
+    handle: u64
+    found: bool
+}
+
+priv fn find(page: u16) -> Discovery needs { Hid, std.Unsafe } {
+    let found = false
+    let ids: Vec<u16> = [0x1961, 0x1960]
+    for id in ids {
+        let head = Hid.list(0x3367, id)
+        defer Hid.free_list(head)
+        let node = head
+        while node != 0 {
+            let info = std.ffi.Ptr.from_raw<Info>(node).read()
+            if info.page == page && info.usage == 2 {
+                found = true
+                let dev = Hid.open(info.path)
+                if dev != 0 { return Discovery { handle: dev, found: true } }
+            }
+            node = info.next
+        }
+    }
+    Discovery { handle: 0, found: found }
+}
+
+priv fn zeros(n: u64) -> Vec<u8> {
+    let v: Vec<u8> = []
+    for _ in 0..n { v.push(0) }
+    v
+}
+
+priv fn sum(data: [u8]) -> u8 {
+    let total: u64 = 0
+    for b in data { total += b.to_u64() }
+    (total % 256).to_u8()
+}
+
+priv fn frame(op: u8, addr: u64, count: u8) -> Vec<u8> {
+    let f = zeros(17)
+    f[0] = 8
+    f[1] = op
+    f[3] = (addr / 256).to_u8()
+    f[4] = (addr % 256).to_u8()
+    f[5] = count
+    f[16] = ((341 - sum(f).to_u64()) % 256).to_u8()
+    f
+}
+
+priv fn valid(r: [u8], op: u8, addr: u64, count: u8) -> bool {
+    r.len() == 17 && r[0] == 9 && r[1] == op && sum(r) == 85 && r[5] <= 10 &&
+        (op != 8 || (r[5] == count && r[3].to_u64() * 256 + r[4].to_u64() == addr))
+}
+
+priv fn query(dev: u64, op: u8, addr: u64, count: u8) -> Vec<u8> needs { Hid, std.sys.Clock } {
+    exchange(dev, frame(op, addr, count), if op == 8 { 27 } else { 3 })
+}
+
+priv fn exchange(dev: u64, request: [u8], attempts: u64) -> Vec<u8> needs { Hid, std.sys.Clock } {
+    exchange_timed(dev, request, attempts, if request[1] == 8 || request[1] == 7 { 300 } else { 1000 })
+}
+
+priv fn exchange_timed(dev: u64, request: [u8], attempts: u64, timeout_ms: i32) -> Vec<u8> needs { Hid, std.sys.Clock } {
+    let op = request[1]
+    let addr = request[3].to_u64() * 256 + request[4].to_u64()
+    let count = request[5]
+    let r = zeros(64)
+    for _ in 0..attempts {
+        for _ in 0..32 {
+            if Hid.read(dev, mut r, 0) <= 0 { break }
+        }
+        if Hid.send(dev, request) != 17 { return [] }
+        let wait = timeout_ms.to_u64() * 1000000
+        let deadline = std.sys.Clock.now() + wait
+        while std.sys.Clock.now() < deadline {
+            let n = Hid.read(dev, mut r, if timeout_ms < 50 { timeout_ms } else { 50 })
+            if n < 0 { return [] }
+            if n == 17 && valid(r[0..17], op, addr, count) { return r.slice(0, 17) }
+        }
+    }
+    []
+}
+
+priv fn describe(b: [u8], link: [u8]) -> str {
+    let online = link.len() == 17 && link[5] > 0 && link[6] != 0
+    if b.len() != 17 || b[5] == 0 || b[6] > 100 {
+        return if online { "Invalid battery reply" } else { "Mouse offline" }
+    }
+    let label = "${b[6]}%"
+    if b[5] > 1 && b[7] != 0 { label.push(" · Charging") }
+    if !online { label.push(" · Last known") }
+    label
+}
+
+priv fn battery(dev: u64) -> str needs { Hid, std.sys.Clock } {
+    let b = query(dev, 4, 0, 0)
+    describe(b, query(dev, 3, 0, 0))
+}
+
+test "frames" {
+    let f = frame(4, 0, 0)
+    assert f[16] == 73
+    let r = frame(8, 0x170, 10)
+    r[0] = 9
+    r[16] -= 1
+    assert valid(r, 8, 0x170, 10)
+    assert !valid(r, 8, 0x70, 10)
+    r[6] = 1
+    assert !valid(r, 8, 0x170, 10)
+}
+
+test "battery_status" {
+    let b = zeros(17)
+    b[5] = 2
+    b[6] = 95
+    b[7] = 1
+    assert describe(b, []).eq("95% · Charging · Last known")
+    b[6] = 101
+    assert describe(b, b).eq("Invalid battery reply")
+}

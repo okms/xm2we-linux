@@ -1,4 +1,4 @@
-# Never commit vendor material - proprietary, EULA-covered, not ours to redistribute
+# Exclude the Windows installer, executables and extracted research tree.
 *.exe
 ext/
 disasm.txt
@@ -6,3 +6,9 @@ disasm.txt
 
 __pycache__/
 *.pyc
+
+/build/
+/.blood/
+/build-apple/
+/keys.png
+/cpi.png

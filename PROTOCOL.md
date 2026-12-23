@@ -2,7 +2,7 @@
 
 Derived from static analysis of `XM2we_Configuration_Software_Setup_v1.0.exe`
 (Inno Setup → `app/OemDrv.exe`, MFC/PE32) and confirmed against real hardware.
-No prior public Linux work existed.
+The notes distinguish observed hardware behavior from inferred fields.
 
 ## Device
 
@@ -73,12 +73,12 @@ The whole config is **`0x00`–`0xB4`**; everything above reads as erased `ff`, 
 
 | Range | Contents |
 |---|---|
-| `0x00-0x0B` | header — **polling rate**, profile (6 value/complement pairs) |
+| `0x00-0x0B` | header — polling rate, stage count, stage index, two unknowns and LOD |
 | `0x0C-0x2B` | **CPI**, 8 records of `[x, y, mul, crc]` |
 | `0x2C-0x4B` | CPI indicator colour, 8 records of `[r, g, b, crc]` |
 | `0x4C-0x5F` | CPI LED effect (two zones) |
 | `0x60-0x9F` | **KeyMatrix**, 16 records of `[type, code, param, crc]` |
-| `0xA0-0xB4` | LOD, debounce (`0xA9`), report rate |
+| `0xA0-0xB4` | debounce, sleep and feature switches |
 
 **Stored records reuse the same `0x55 - sum` checksum as the wire frames.** A CPI record checks
 as `crc == (0x55 - x - y - mul) & 0xFF`; scalars elsewhere are stored as a value immediately
@@ -106,11 +106,11 @@ blinks look exactly like a CPI stage indicator. Mistaking it for one invalidates
 
 ### CPI — `0x0C`
 
-`CPI = (x + 1) * 50`, or `* 100` when the record's multiplier bits are set, matching `DPIRANGE`
-in `Cfg.ini` (50–10000 step 50, then 10100–19000 step 100). The `mul` byte is packed, not a flag:
+The PAW3370 decodes each axis independently. Use the low nibble of M for X
+and the high nibble for Y. The Windows encoder uses nibble 2 above 10,000 CPI.
 
-    X_hw = ((M & 0x0C) << 6) | x      mulX = M & 0x03
-    Y_hw = ((M & 0xC0) << 2) | y      mulY = (M >> 4) & 0x03
+    count = raw + ((nibble & 12) << 6)
+    CPI = (count + 1) * [50, 100, 100, 200][nibble & 3]
 
 **Confirmed by measurement**: a slot storing `0x1f` predicts 1600 cpi; counting raw sensor counts
 over a ruler-measured stroke gave 1580, a 1.2% error. Three things agree — it reproduces
@@ -118,7 +118,7 @@ over a ruler-measured stroke gave 1580, a 1.2% error. Three things agree — it 
 (400/800/1600/3200 = `07`/`0f`/`1f`/`3f`), and the one slot the owner had edited decoded to the
 value they said they set.
 
-**Slot 1 (`0x0C`) is the CPI in use.** Writing it changes pointer speed immediately — no apply
+**The captured profile selects slot 1 (`0x0C`) of one enabled stage.** Writing it changes pointer speed immediately — no apply
 step, no power cycle. There is no separate commit opcode: the vendor's own "Set DPI" routine is
 its `WriteEEPROM` function and nothing more.
 
@@ -131,19 +131,16 @@ the target first, and verifies by reading back.
 
 ### Key records — `0x60`
 
-`type 0x01` is a mouse button, `code` a bitmask: `0x01` left, `0x02` right, `0x04` middle,
-`0x08` back, `0x10` forward. Types `0x02`, `0x04`, `0x07`, `0x08` are **not decoded**.
+The [profile research](docs/protocol-research.md) maps standard buttons, CPI
+controls, polling switch, fire key, profile, lighting and macro references.
 
-## Unresolved
+### Header and outstanding questions
 
-- **CPI stages 2–4.** The vendor UI has a "CPI Stages" count of 1–4. Where it is stored is
-  unknown, and writing slots 2–4 showed no effect — but that was only ever tested while cycling
-  the *polling rate* button, so the CPI stage was never actually changed. Untested, not disproven.
-- **Setting polling rate from Linux.** The field is identified and understood; writing it is
-  untested.
-- **Button remapping.** Only `type 0x01` is decoded.
-- The vendor's DPI validator wants EEPROM `0x0E` in 1..8 and `0x10` <= 8; real hardware reads
-  `0x00` and `0x0f`, which would trip its `!!!!Error: wrong dpi data` path. Unexplained.
+Each field is followed by its complement. Stage count is at 0x02, zero-based
+index at 0x04 and lift-off setting at 0x0A. The previous validator discrepancy
+was a stack-offset error. See the [evidence and test vectors](docs/protocol-research.md).
+Physical stage switching, high-range CPI, lift-off height and writes beyond
+the measured slot 1 case still need independent hardware testing.
 
 ## Config model (from installer `app/Cfg.ini`)
 
@@ -159,7 +156,5 @@ mistake its sliders for the device's actual state.
 
 ## Method
 
-Everything here was cross-checked against hardware rather than taken from the disassembly alone.
-That mattered: several readings that looked well-supported turned out to be wrong, and only
-physical measurement (`measure`, `polling_rate.py`, `cpi_compare.py`) caught them. The git
-history keeps those corrections rather than tidying them away.
+The hardware tests and static mappings have different evidence levels.
+See [profile research](docs/protocol-research.md) for the distinction.

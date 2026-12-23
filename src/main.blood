@@ -1,0 +1,112 @@
+namespace xm
+
+priv fn axis(lo: u8, hi: u8) -> i64 {
+    let n = lo.to_i64() + hi.to_i64() * 256
+    if n >= 32768 { n - 65536 } else { n }
+}
+
+priv fn measure() -> u8 needs { Hid, std.Unsafe, std.sys.Clock, std.sys.Stdio } {
+    let dev = find(1).handle
+    if dev == 0 { std.sys.Stdio.eprintln("Pointer interface unavailable"); return 1 }
+    defer Hid.close(dev)
+    std.sys.Stdio.eprintln("Move one measured stroke, then stop for two seconds.")
+    let r = zeros(64)
+    let x: i64 = 0
+    let y: i64 = 0
+    let started = false
+    let until = std.sys.Clock.now() + 20000000000
+    while std.sys.Clock.now() < until {
+        let n = Hid.read(dev, mut r, 50)
+        if n < 0 { return 1 }
+        if n >= 5 {
+            let dx = axis(r[1], r[2])
+            let dy = axis(r[3], r[4])
+            if dx != 0 || dy != 0 {
+                x += dx
+                y += dy
+                started = true
+                until = std.sys.Clock.now() + 2000000000
+            }
+        }
+    }
+    if !started { std.sys.Stdio.eprintln("No movement detected"); return 1 }
+    let distance = std.f64.sqrt((x*x + y*y).to_f64())
+    let vendor = find(0xff02).handle
+    if vendor != 0 {
+        defer Hid.close(vendor)
+        let header = query(vendor, 8, 0, 6)
+        let stage = if header.len() == 17 { active_slot(header[6..12]) } else { 0 }
+        if stage != 0 {
+            let slot = query(vendor, 8, 8 + stage*4, 4)
+            if slot.len() == 17 && sum(slot[6..10]) == 85 {
+                let cx = cpi_value(slot[6], slot[8]).to_f64()
+                let cy = cpi_value(slot[7], slot[8] >> 4).to_f64()
+                let dx = x.to_f64() / cx
+                let dy = y.to_f64() / cy
+                std.sys.Stdio.write_out("Slot $stage: $cx × $cy CPI · expected distance ${std.f64.sqrt(dx*dx + dy*dy)*2.54} cm\n") catch { std.sys.IoError { .. } => return 1 }
+            }
+        }
+    }
+    std.sys.Stdio.write_out("dx=$x dy=$y · $distance counts · CPI = counts × 2.54 / cm\n") catch { std.sys.IoError { .. } => return 1 }
+    0
+}
+
+priv fn run(args: Vec<str>) -> u8 needs { Hid, Ui, std.Unsafe, std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let cmd = if args.is_empty() { "battery" } else { args[0].clone() }
+    if cmd == "inspect" && args.len() == 2 {
+        let m = parse_backup(std.sys.Fs.read_text(args[1]) ?? "")
+        if m.is_empty() { std.sys.Stdio.eprintln("Unreadable or invalid XM2we backup"); return 1 }
+        std.sys.Stdio.write_out(config(m))?
+        return 0
+    }
+    if cmd == "measure" { return measure() }
+    if !(cmd == "battery" || cmd == "watch" || cmd == "raw" || cmd == "config" || (cmd == "backup" && args.len() == 2)) {
+        std.sys.Stdio.write_out("xm2we [battery | watch | raw | config | inspect FILE | backup FILE | measure]\n")?
+        return if cmd == "--help" || cmd == "-h" { 0 } else { 2 }
+    }
+    while true {
+        let result = find(0xff02)
+        let dev = result.handle
+        if dev == 0 {
+            std.sys.Stdio.eprintln(if result.found { access_hint() } else { "XM2we receiver not found" })
+            if cmd != "watch" { return 1 }
+        } else {
+            defer Hid.close(dev)
+            if cmd == "battery" || cmd == "watch" {
+                let status = battery(dev)
+                std.sys.Stdio.write_out("XM2we  $status\n")?
+                if cmd == "battery" { return if status.contains("%") { 0 } else { 1 } }
+            } else if cmd == "raw" {
+                let ops: Vec<u8> = [3, 4, 15]
+                for op in ops {
+                    let line = "0x${hex(op)}:"
+                    let r = query(dev, op, 0, 0)
+                    if r.is_empty() { line.push(" no reply") }
+                    for b in r { line.push(" ${hex(b)}") }
+                    std.sys.Stdio.write_out("$line\n")?
+                }
+                return 0
+            } else {
+                let m = dump(dev)
+                if m.is_empty() { std.sys.Stdio.eprintln("Read failed. Wake the mouse and retry."); return 1 }
+                if cmd == "config" { std.sys.Stdio.write_out(config(m))? }
+                else { std.sys.write_text(args[1], backup(m))? }
+                return 0
+            }
+        }
+        std.sys.Clock.sleep(std.time.seconds(30))
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Hid, Ui, std.Unsafe } {
+        prepare_hid()
+        run(std.os.args()) catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("I/O failed"); 1 } }
+    }
+}
+
+test "signed_axes" {
+    assert axis(255, 255) == -1
+    assert axis(0, 128) == -32768
+}
