@@ -1,0 +1,165 @@
+namespace xm
+
+priv fn settings_rows(m: [u8]) -> Vec<str> {
+    if m.is_empty() { return ["Polling rate    —", "CPI    —", "Debounce    —", "Wake mouse and refresh"] }
+    let rate = polling_hz(m)
+    let hz = if rate == 0 { "—" } else { "$rate Hz" }
+    let slot = active_slot(m)
+    let a = if slot == 0 { 12 } else { 8 + 4*slot }
+    let x = cpi_value(m[a], m[a+2])
+    let y = cpi_value(m[a+1], m[a+2] >> 4)
+    let cpi = if slot == 0 || sum(m[a..a+4]) != 85 { "—" } else if x == y { "$x" } else { "$x × $y" }
+    let delay = if sum(m[169..171]) == 85 { "${m[169]} ms" } else { "—" }
+    ["Polling rate    $hz", "CPI    $cpi", "Debounce    $delay", ""]
+}
+
+test "menu_details" {
+    let m = zeros(171)
+    m[0] = 1
+    m[1] = 84
+    m[2] = 1
+    m[3] = 84
+    m[5] = 85
+    m[12] = 31
+    m[13] = 31
+    m[15] = 23
+    m[169] = 4
+    m[170] = 81
+    let rows = settings_rows(m)
+    assert rows[0].contains("1000 Hz")
+    assert rows[1].contains("1600")
+    assert rows[2].contains("4 ms")
+    m[15] = 0
+    assert settings_rows(m)[1].contains("—")
+    let b = zeros(17)
+    b[5] = 2
+    b[6] = 10
+    b[7] = 1
+    assert describe(b, []).contains("Last known")
+}
+
+// Battery and link come from the receiver. Only the last three reads need
+// the mouse awake. Keep the previous complete settings if a read times out.
+priv fn menu(once: bool) -> u8 needs { std.sys.Process, std.sys.Fs, Ui, Hid, std.Unsafe, std.sys.Clock, std.sys.Stdio } {
+    let folder = std.path.parent(std.sys.Process.self_path() ?? "") ?? "."
+    let icon = std.path.join(folder, "skins/app.png")
+    if !(std.sys.Fs.exists(icon) ?? false) { icon = std.path.join(folder, "../Resources/skins/app.png") }
+    let ui = create_menu(if std.sys.Fs.exists(icon) ?? false { icon } else { "" })
+    if ui.is_empty() { std.sys.Stdio.eprintln("Cannot open desktop menu"); return 1 }
+    display(ui, "Checking…")
+    let ops: Vec<u8> = [4, 3, 8, 8, 8]
+    let addresses: Vec<u64> = [0, 0, 0, 12, 169]
+    let sizes: Vec<u8> = [0, 0, 6, 4, 2]
+    let step: u64 = 0
+    let next: u64 = 0
+    let next_rate: u64 = 0
+    let receiver = Receiver {}
+    defer { disconnect(mut receiver) }
+    let reading = false
+    let b: Vec<u8> = []
+    let r = zeros(64)
+    let mem = zeros(171)
+    let rows = settings_rows([])
+    let deadline: u64 = 0
+    while true {
+        let pool = begin_cycle()
+        defer end_cycle(pool)
+        let due = if !rows[0].contains("—") && next_rate < next { next_rate } else { next }
+        let action = events(ui, menu_wait(std.sys.Clock.now(), due, reading, deadline))
+        if action == 2 {
+            return 0
+        }
+        if action == 3 {
+            let path = std.sys.Process.self_path() ?? ""
+            if !launch_settings(path) { display(ui, "Cannot open configuration") }
+        }
+        if action == 1 { next = 0 }
+        let now = std.sys.Clock.now()
+        if !reading && now < next && now >= next_rate && !once && !rows[0].contains("—") {
+            let rate = read_rate(mut receiver)
+            next_rate = now + (if rate.is_empty() { 10000000000 } else { 2000000000 })
+            if !rate.is_empty() {
+                let row = "Polling rate    ${polling_hz(rate)} Hz"
+                if !rows[0].eq(row) {
+                    rows[0] = row
+                    show_settings(ui, rows)
+                }
+            }
+        }
+        if !reading && now >= next {
+            next_rate = now + 2000000000
+            let found = connect(mut receiver)
+            reading = receiver.handle != 0
+            next = now + 30000000000
+            if !reading {
+                display(ui, if found { access_hint() } else { "Receiver not found" })
+                if once { std.sys.Stdio.eprintln(if found { access_hint() } else { "Receiver not found" }); return 1 }
+                rows = settings_rows([])
+                rows[3] = ""
+                show_settings(ui, rows)
+            }
+            step = 0
+            b.clear()
+            deadline = 0
+        }
+        if reading {
+            let dev = receiver.handle
+            let op = ops[step]
+            let slot = active_slot(mem)
+            let addr = if step == 3 && slot > 0 { 8 + 4*slot } else { addresses[step] }
+            let count = sizes[step]
+            if deadline == 0 {
+                for _ in 0..32 {
+                    if Hid.read(dev, mut r, 0) <= 0 { break }
+                }
+                deadline = now + 1000000000
+                if Hid.send(dev, frame(op, addr, count)) != 17 { deadline = now }
+            }
+            let n = Hid.read(dev, mut r, 0)
+            let ok = n == 17 && valid(r[0..17], op, addr, count)
+            if ok || n < 0 || now >= deadline {
+                if step == 0 {
+                    if ok { b = r.slice(0, 17) }
+                } else if step == 1 {
+                    let link = if ok { r.slice(0, 17) } else { [] }
+                    display(ui, describe(b, link))
+                    if once { std.sys.Stdio.eprintln(describe(b, link)) }
+                } else if ok {
+                    for j in 0..count.to_u64() { mem[addr + j] = r[6 + j] }
+                }
+                if op == 8 && !ok {
+                    rows[3] = if rows[0].contains("—") { "Wake mouse and refresh" } else { "Last known settings" }
+                } else if step == 4 { rows = settings_rows(mem) }
+                step += 1
+                deadline = 0
+                if step == ops.len() || (op == 8 && !ok) {
+                    show_settings(ui, rows)
+                    reading = false
+                    if !ok { disconnect(mut receiver) }
+                    if once {
+                        for row in rows { if !row.is_empty() { std.sys.Stdio.eprintln(row) } }
+                        return 0
+                    }
+                }
+            }
+        }
+    }
+    0
+}
+
+// Sleep until a scheduled refresh or a user event. Only an outstanding HID
+// reply requires a short timer. Send consecutive requests without an idle gap.
+priv fn menu_wait(now: u64, due: u64, reading: bool, deadline: u64) -> u64 {
+    if reading { return if deadline > now { 15 } else { 0 } }
+    if due <= now { return 0 }
+    let ms = (due - now)/1000000
+    if ms == 0 { 1 } else { ms }
+}
+
+test "menu_deadlines" {
+    assert menu_wait(1000, 0, false, 0) == 0
+    assert menu_wait(1000, 2000001000, false, 0) == 2000
+    assert menu_wait(1000, 1001, false, 0) == 1
+    assert menu_wait(1000, 0, true, 0) == 0
+    assert menu_wait(1000, 0, true, 1000000) == 15
+}

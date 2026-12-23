@@ -1,0 +1,346 @@
+namespace xm
+
+priv struct Editor {
+    original: Vec<u8>
+    draft: Vec<u8>
+    power: Vec<u8>
+    link: Vec<u8>
+    page: u64
+    selected: u64
+    notice: str
+    modal: u64
+    binding: bool
+    editing: u64
+    input: u64
+}
+
+priv fn checksum(data: [u8]) -> u8 {
+    ((341 - sum(data).to_u64()) % 256).to_u8()
+}
+
+priv fn preview() -> Editor {
+    let m = zeros(384)
+    let defaults: Vec<u8> = [7, 15, 31, 63]
+    let codes: Vec<u8> = [1, 2, 4, 8, 16]
+    for i in 0..4 {
+        let a = 12 + 4*i
+        m[a] = defaults[i]
+        m[a+1] = defaults[i]
+        m[a+3] = checksum(m[a..a+3])
+    }
+    for i in 0..5 {
+        let a = 96 + i*4
+        m[a] = 1
+        m[a+1] = codes[i]
+        m[a+3] = checksum(m[a..a+3])
+    }
+    Editor { original: [], draft: m, power: [], link: [], page: 0, selected: 0,
+        notice: "Offline preview · Connect the receiver and refresh", modal: 0, binding: false, editing: 0, input: 0 }
+}
+
+priv fn refresh_editor(mut e: Editor) needs { Hid, std.sys.Clock, std.Unsafe } {
+    let dev = find(0xff02)
+    if dev.handle == 0 {
+        e.notice = if dev.found { access_hint() } else { "Receiver not found · Preview only" }
+        e.original.clear()
+        return
+    }
+    defer Hid.close(dev.handle)
+    e.power = exchange(dev.handle, frame(4, 0, 0), 1)
+    e.link = exchange(dev.handle, frame(3, 0, 0), 1)
+    let m = zeros(384)
+    let a: u64 = 0
+    while a < 192 {
+        let n: u64 = if a + 10 > 192 { 192 - a } else { 10 }
+        let r = exchange(dev.handle, frame(8, a, n.to_u8()), 2)
+        if r.is_empty() {
+            e.original.clear()
+            e.notice = "Preview only · Move the mouse, then refresh"
+            return
+        }
+        for j in 0..n { m[a+j] = r[6+j] }
+        a += n
+    }
+    e.original = m.slice(0, 192)
+    e.draft = m
+    e.notice = "Settings read from mouse"
+    e.binding = false
+}
+
+priv fn dirty(e: Editor) -> bool {
+    for i in 0..e.original.len() { if e.original[i] != e.draft[i] { return true } }
+    false
+}
+
+// Only complete records of known shapes can reach opcode 7.
+priv fn width(a: u64) -> u64 {
+    if a == 0 || a == 10 || a == 169 { return 2 }
+    if ((a >= 12 && a <= 24) || (a >= 100 && a <= 112)) && a % 4 == 0 { return 4 }
+    0
+}
+
+priv fn allowed(a: u64, old: [u8], data: [u8]) -> bool {
+    if width(a) == 0 || data.len() != width(a) || old.len() != data.len() ||
+        sum(old) != 85 || sum(data) != 85 { return false }
+    if a == 0 { return polling_hz(old) > 0 && polling_hz(data) > 0 }
+    if a == 10 { return valid_lod(old) && valid_lod(data) }
+    if a == 169 { return data[0] >= 2 && data[0] <= 12 }
+    if a < 96 { return old[2] == 0 && data[2] == 0 && data[0] < 200 && data[1] < 200 }
+    let c = data[1]
+    old[0] == 1 && old[2] == 0 && data[0] == 1 && data[2] == 0 && (c == 1 || c == 2 || c == 4 || c == 8 || c == 16)
+}
+
+priv fn write_packet(a: u64, data: [u8]) -> Vec<u8> {
+    let packet = frame(7, a, data.len().to_u8())
+    for i in 0..data.len() { packet[6+i] = data[i] }
+    packet[16] = checksum(packet[0..16])
+    packet
+}
+
+priv fn matches_read(r: [u8], data: [u8]) -> bool {
+    if r.len() != 17 || r[5].to_u64() != data.len() { return false }
+    for i in 0..data.len() { if r[6+i] != data[i] { return false } }
+    true
+}
+
+priv fn apply_editor(mut e: Editor) -> str needs { Hid, std.Unsafe, std.sys.Clock, std.sys.Fs, std.sys.Env } {
+    if !dirty(e) { return "No changes" }
+    let dev = find(0xff02).handle
+    if dev == 0 { return "Receiver unavailable" }
+    defer Hid.close(dev)
+    let changes: Vec<u64> = []
+    let a: u64 = 0
+    while a < 192 {
+        let n = width(a)
+        if n == 0 {
+            if e.original[a] != e.draft[a] { return "Unknown setting · Refresh first" }
+            a += 1
+            continue
+        }
+        let changed = false
+        for j in 0..n { if e.original[a+j] != e.draft[a+j] { changed = true } }
+        if changed {
+            if !allowed(a, e.original[a..a+n], e.draft[a..a+n]) { return "Unsupported or damaged record · Refresh first" }
+            let r = exchange(dev, frame(8, a, n.to_u8()), 2)
+            if !matches_read(r, e.original[a..a+n]) { return "Mouse asleep or settings changed · Refresh first" }
+            changes.push(a)
+        }
+        a += n
+    }
+    let .Some(home) = std.sys.Env.var("HOME") else { return "No home directory for backup" }
+    let dir = std.path.join(home, "XM2we Backups")
+    let path = std.path.join(dir, "settings-${std.sys.Clock.wall().ns}.txt")
+    let before = "# XM2we original configuration 0000–00bf\n"
+    for i in 0..192 {
+        if i % 16 == 0 { before.push("00${hex(i.to_u8())}:") }
+        before.push(" ${hex(e.original[i])}")
+        if i % 16 == 15 { before.push("\n") }
+    }
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(before))?
+    } catch { std.sys.IoError { .. } => return "Backup failed · Nothing written" }
+    for address in changes {
+        let n = width(address)
+        let data = e.draft.slice(address, address+n)
+        let _ = exchange(dev, write_packet(address, data), 1)
+        let check = exchange(dev, frame(8, address, n.to_u8()), 3)
+        if !matches_read(check, data) {
+            e.original.clear()
+            return "Write unverified · May be partial · Refresh before editing"
+        }
+        for j in 0..n { e.original[address+j] = data[j] }
+    }
+    "Saved and verified · Backup in ~/XM2we Backups"
+}
+
+test "write_guards" {
+    let old: Vec<u8> = [31, 31, 0, 23]
+    let data: Vec<u8> = [7, 7, 0, 71]
+    assert allowed(12, old, data)
+    assert !allowed(96, old, data)
+    assert !allowed(28, old, data)
+    assert !allowed(12, old, [7, 7, 0, 72])
+    assert !allowed(0, [2, 83], [3, 82])
+    assert !allowed(169, [3, 82], [0, 85])
+    let p = write_packet(12, data)
+    assert p[1] == 7 && p[4] == 12 && p[5] == 4 && sum(p) == 85
+}
+
+priv fn set_scalar(mut e: Editor, a: u64, value: u8) {
+    e.draft[a] = value
+    e.draft[a+1] = 85 - value
+}
+
+priv fn set_cpi(mut e: Editor, i: u64, raw: u8) {
+    let a = 12 + 4*i
+    if e.draft[a+2] != 0 || raw >= 200 { e.notice = "Unsupported multiplier · Read only"; return }
+    e.draft[a] = raw
+    e.draft[a+1] = raw
+    e.draft[a+3] = checksum(e.draft[a..a+3])
+}
+
+priv fn click(mut e: Editor, x: i32, y: i32) -> u8 {
+    if e.editing != 0 { e.editing = 0 }
+    if e.modal != 0 {
+        let apply = e.modal == 1 && x >= 596 && x < 707 && y >= 383 && y < 410
+        e.modal = 0
+        return if apply { 4 } else { 0 }
+    }
+    if e.binding {
+        let top = 257 + e.selected.to_i32()*50
+        if x >= 72 && x < 294 && y >= top && y < top+130 {
+            let codes: Vec<u8> = [1, 2, 4, 8, 16]
+            let a = 96 + e.selected*4
+            e.draft[a+1] = codes[((y-top)/26).to_u64()]
+            e.draft[a+3] = checksum(e.draft[a..a+3])
+        }
+        e.binding = false
+        return 0
+    }
+    if y >= 26 && y < 51 {
+        if x >= 968 && x < 993 { return 1 }
+        if x >= 894 && x < 919 { e.modal = 2 }
+    }
+    if y >= 106 && y < 155 && x >= 24 && x < 420 { e.page = if x < 218 { 0 } else { 1 } }
+    if y >= 663 && y < 690 {
+        if x >= 642 && x < 753 {
+            if dirty(e) { e.notice = "Revert edits before refresh"; return 0 }
+            return 3
+        }
+        if x >= 762 && x < 873 {
+            if e.original.is_empty() { return 3 }
+            for i in 0..192 { e.draft[i] = e.original[i] }
+            e.notice = "Edits reverted"
+        }
+        if x >= 882 && x < 993 && dirty(e) { e.modal = 1 }
+    }
+    if e.page == 0 {
+        if x >= 36 && x < 310 && y >= 228 && y < 528 {
+            e.selected = ((y-228)/50).to_u64()
+            e.binding = e.selected > 0 && e.selected <= 4 && e.draft[96+4*e.selected] == 1
+        }
+        let xs: Vec<i32> = [411, 892, 893, 412, 412, 412]
+        let ys: Vec<i32> = [264, 264, 311, 345, 386, 429]
+        for i in 0..6 {
+            if x >= xs[i]-3 && x <= xs[i]+22 && y >= ys[i]-3 && y <= ys[i]+22 { e.selected = i }
+        }
+    } else {
+        if y >= 231 && y < 535 && (y-231)%76 < 46 {
+            let stage = ((y-231)/76).to_u64()
+            if x >= 499 && x < 560 {
+                e.editing = stage + 1
+                e.input = 0
+            }
+            if x >= 103 && x < 493 { set_cpi(mut e, stage, ((x-103)*199/389).to_u8()) }
+        }
+        if x >= 598 && x < 986 && y >= 225 && y < 267 {
+            let masks: Vec<u8> = [8, 4, 2, 1]
+            set_scalar(mut e, 0, masks[((x-598)/97).to_u64()])
+        }
+        if x >= 598 && x < 792 && y >= 457 && y < 497 {
+            if e.original.is_empty() || valid_lod(e.original[10..12]) {
+                set_scalar(mut e, 10, if x < 695 { 1 } else { 2 })
+            } else { e.notice = "Invalid lift-off record · Refresh first" }
+        }
+        if x >= 600 && x <= 860 && y >= 350 && y < 382 { set_scalar(mut e, 169, (2+(x-600+13)/26).to_u8()) }
+    }
+    0
+}
+
+test "editor_actions" {
+    let e = preview()
+    e.original = e.draft.slice(0, 192)
+    let _ = click(mut e, 240, 120)
+    let _ = click(mut e, 492, 237)
+    assert e.draft[12] == 199 && e.draft[13] == 199 && sum(e.draft[12..16]) == 85
+    let _ = click(mut e, 900, 675)
+    assert e.modal == 1
+    assert click(mut e, 620, 390) == 4
+    let _ = click(mut e, 780, 675)
+    assert !dirty(e)
+    let _ = click(mut e, 45, 120)
+    let _ = click(mut e, 100, 240)
+    assert !e.binding
+}
+
+priv fn key_press(mut e: Editor, key: u64) {
+    if key == 27 {
+        e.editing = 0
+        e.modal = 0
+        e.binding = false
+        return
+    }
+    if e.editing == 0 {
+        if key == 9 && e.modal == 0 { e.page = 1 - e.page; e.binding = false }
+        return
+    }
+    if key >= 48 && key <= 57 && e.input < 10000 { e.input = e.input * 10 + (key-48) }
+    if key == 8 { e.input /= 10 }
+    if key == 13 && e.input >= 50 && e.input <= 10000 && e.input % 50 == 0 {
+        set_cpi(mut e, e.editing - 1, (e.input/50-1).to_u8())
+        e.editing = 0
+    }
+}
+
+test "numeric_cpi" {
+    let e = preview()
+    e.page = 1
+    e.draft[13] = 15
+    e.draft[15] = checksum(e.draft[12..15])
+    e.original = e.draft.slice(0, 192)
+    let _ = click(mut e, 412, 195)
+    assert !dirty(e) && e.draft[13] == 15
+    let _ = click(mut e, 506, 234)
+    let digits: Vec<u64> = [49, 54, 48, 48, 13]
+    for key in digits { key_press(mut e, key) }
+    assert e.draft[12] == 31 && e.draft[13] == 31 && sum(e.draft[12..16]) == 85
+}
+
+// Keep a pending radio selection, but make Revert follow the physical button.
+priv fn sync_rate(mut e: Editor, rate: [u8]) -> bool {
+    if e.original.len() < 2 || rate.len() != 2 || polling_hz(rate) == 0 || polling_hz(e.original) == polling_hz(rate) { return false }
+    let pending = polling_hz(e.original) != polling_hz(e.draft)
+    for i in 0..2 {
+        e.original[i] = rate[i]
+        if !pending { e.draft[i] = rate[i] }
+    }
+    true
+}
+
+test "physical_rate_button" {
+    let e = preview()
+    assert !sync_rate(mut e, [1, 84])
+    set_scalar(mut e, 0, 2)
+    e.original = e.draft.slice(0, 192)
+    assert !sync_rate(mut e, [])
+    assert !sync_rate(mut e, [1, 83])
+    assert !sync_rate(mut e, [3, 82])
+    assert sync_rate(mut e, [1, 84])
+    assert polling_hz(e.draft) == 1000 && !dirty(e)
+    set_scalar(mut e, 169, 7)
+    assert sync_rate(mut e, [8, 77])
+    assert polling_hz(e.draft) == 125 && e.draft[169] == 7 && dirty(e)
+    set_scalar(mut e, 0, 2)
+    assert sync_rate(mut e, [4, 81])
+    assert polling_hz(e.draft) == 500 && polling_hz(e.original) == 250
+    let _ = click(mut e, 770, 670)
+    assert polling_hz(e.draft) == 250 && !dirty(e)
+}
+
+test "lift_off_choices" {
+    let e = preview()
+    e.page = 1
+    set_scalar(mut e, 10, 1)
+    e.original = e.draft.slice(0, 192)
+    let _ = click(mut e, 710, 474)
+    assert dirty(e) && allowed(10, e.original[10..12], e.draft[10..12])
+    assert e.draft[10] == 2 && e.draft[11] == 83
+    let packet = write_packet(10, e.draft[10..12])
+    assert packet[4] == 10 && packet[5] == 2 && sum(packet) == 85
+    let _ = click(mut e, 606, 474)
+    assert !dirty(e) && allowed(10, [2, 83], e.draft[10..12])
+    assert !allowed(10, [0, 85], [1, 84])
+    assert !allowed(10, [1, 84], [3, 82])
+    assert !allowed(10, [1, 84], [2, 84])
+}

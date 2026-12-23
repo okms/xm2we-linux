@@ -1,0 +1,126 @@
+namespace xm
+
+// One interactive editor per user. The kernel releases the lock on exit.
+// Offline snapshots and diagnostics never contend with the interactive draft.
+priv fn open_editor(cpi: bool) -> u8 needs { ui.WindowHost, Ui, Hid, std.Unsafe, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let .Some(home) = std.sys.Env.var("HOME") else { return 1 }
+    let dir = std.path.join(home, ".xm2we")
+    std.sys.Fs.make_dir_all(dir)?
+    let focus = std.path.join(dir, "focus")
+    let fd = std.sys.Fs.open(std.path.join(dir, "editor.lock"), .ReadWriteCreateNoFollow)?
+    defer { let _ = std.sys.Fs.close(move fd) ?? () }
+    try {
+        std.sys.Fs.lock(fd, .ExclusiveNonBlocking)?
+    } catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => {
+            std.sys.Fs.write_atomic(focus, [])?
+            return 0
+        }
+        _ => ?
+    }
+    settings_window(false, "", focus, cpi)
+}
+
+priv fn settings_window(snapshot: bool, capture: str, focus: str, cpi: bool) -> u8 needs { ui.WindowHost, Ui, Hid, std.Unsafe, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let folder = std.path.parent(std.sys.Process.self_path() ?? "") ?? "."
+    let root = std.path.join(folder, "skins")
+    if !(std.sys.Fs.exists(std.path.join(root, "key_nr.png")) ?? false) {
+        root = std.path.join(folder, "../Resources/skins")
+    }
+    if !(std.sys.Fs.exists(std.path.join(root, "key_nr.png")) ?? false) {
+        std.sys.Stdio.eprintln("Missing XM2we artwork. Run make skins with the v1.0 installer.")
+        return 1
+    }
+    let flags: u64 = if snapshot { ui.WINDOW_HEADLESS_DAEMON | ui.WINDOW_SCALE_1X } else { 0 }
+    let host = ui.WindowHost.open(1020, 700, "XM2we Configuration Software", flags)
+    if host == 0 { std.sys.Stdio.eprintln("Cannot open Blood UI window"); return 1 }
+    defer { let _ = ui.WindowHost.close(host) }
+    let _ = ui.WindowHost.set_min_size(host, 1020.0, 700.0)
+    let v = View { host: host, root: root, cache: Map.new(), images: [], runs: [], bytes: std.bytes.Bytes.new() }
+    let e = preview()
+    if cpi { e.page = 1 }
+    if !snapshot || !capture.is_empty() {
+        let pool = begin_cycle()
+        defer end_cycle(pool)
+        refresh_editor(mut e)
+    }
+    let receiver = Receiver {}
+    defer { disconnect(mut receiver) }
+    let events: Vec<ui.engine.HostEvent> = []
+    for _ in 0..64 { events.push(ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }) }
+    let redraw = true
+    let dragging = false
+    let retry_after = std.sys.Clock.now() + 2000000000
+    let next_focus: u64 = 0
+    let next_rate: u64 = 0
+    let preview_edited = false
+    while true {
+        let pool = begin_cycle()
+        defer end_cycle(pool)
+        let now = std.sys.Clock.now()
+        if e.page != 1 { disconnect(mut receiver) }
+        if !snapshot && now >= next_focus {
+            next_focus = now + 250000000
+            if std.sys.Fs.exists(focus) ?? false {
+                let _ = std.sys.Fs.remove(focus) ?? ()
+                let _ = ui.WindowHost.set_visible(host, 1)
+                redraw = true
+            }
+        }
+        if !snapshot && e.page == 1 && !e.original.is_empty() && e.modal == 0 && !dragging && now >= next_rate {
+            let rate = read_rate(mut receiver)
+            next_rate = now + (if rate.is_empty() { 3000000000 } else { 1000000000 })
+            if sync_rate(mut e, rate) { redraw = true }
+        }
+        if redraw {
+            present(mut v, e, snapshot)
+            if v.missing { std.sys.Stdio.eprintln("Cannot load XM2we artwork"); return 1 }
+            if snapshot {
+                let file = if e.page == 0 { "keys.png" } else { "cpi.png" }
+                let path = if capture.is_empty() { file.clone() } else { std.path.join(capture, file) }
+                if ui.WindowHost.screenshot(host, path) == 0 { return 1 }
+                if e.page == 1 { return 0 }
+                e.page = 1
+                continue
+            }
+            redraw = false
+        }
+        let n = ui.WindowHost.poll(host, 500, mut events)
+        for i in 0..n {
+            let ev = events[i]
+            let kind = ev.kind
+            if kind == ui.engine.EV_QUIT { return 0 }
+            if kind == ui.engine.EV_RESIZE { redraw = true }
+            if kind == ui.engine.EV_KEY && ((ev.a >= 0 && ev.a < 32) || ev.a == 127) {
+                key_press(mut e, if ev.a == 127 { 8 } else { ev.a.to_u64() })
+                redraw = true
+            }
+            if kind == ui.engine.EV_TEXT && ev.b >= 48 && ev.b <= 57 {
+                key_press(mut e, ev.b.to_u64())
+                redraw = true
+            }
+            // Retry sleeping hardware on movement until the user starts editing.
+            if kind == ui.engine.EV_MOVE && e.original.is_empty() && !preview_edited && !e.binding && e.modal == 0 && e.editing == 0 && std.sys.Clock.now() >= retry_after {
+                refresh_editor(mut e)
+                retry_after = std.sys.Clock.now() + 3000000000
+                redraw = true
+            }
+            if kind == ui.engine.EV_UP { dragging = false }
+            if (kind == ui.engine.EV_DOWN || (kind == ui.engine.EV_MOVE && dragging)) {
+                let x = ev.a / 16
+                let y = ev.b / 16
+                if x < 0 || y < 0 { continue }
+                let on_track = (x >= 103 && x < 493 && y >= 231 && y < 535 && (y-231)%76 < 46) || (x >= 600 && x <= 860 && y >= 350 && y < 382)
+                if kind == ui.engine.EV_DOWN { dragging = e.page == 1 && e.modal == 0 && on_track }
+                if kind == ui.engine.EV_MOVE && !on_track { continue }
+                if kind == ui.engine.EV_DOWN && y >= 169 && y < 658 { preview_edited = true }
+                let action = click(mut e, x, y)
+                if action == 1 { return 0 }
+                if action == 3 { disconnect(mut receiver); preview_edited = false; refresh_editor(mut e) }
+                if action == 4 { disconnect(mut receiver); let message = apply_editor(mut e); e.notice = message }
+                redraw = true
+            }
+        }
+    }
+    0
+}

@@ -193,3 +193,16 @@ test "vendor_actions" {
     assert button([4,10,3,68]).eq("Fire key (10, 3)")
     assert button([4,50,3,28]).eq("Three click")
 }
+
+test "stage_two_independent_axes" {
+    let m = zeros(171)
+    m[2] = 2
+    m[3] = 83
+    m[4] = 1
+    m[5] = 84
+    m[16] = 31
+    m[17] = 189
+    m[18] = 32
+    m[19] = 89
+    assert settings_rows(m)[1].contains("1600 × 19000")
+}

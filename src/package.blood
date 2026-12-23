@@ -1,8 +1,12 @@
 Package {
     name: "xm"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "image", source: .Blood }
+    ]
     ffi: Ffi {
-        symbols: ["hid_*"]
-        linux: Link { libs: ["hidapi-hidraw"] }
-        macos: Link { libs: ["hidapi"], frameworks: ["IOKit", "CoreFoundation"] }
+        symbols: ["hid_*", "gtk_*", "app_indicator_*", "objc_*", "sel_*", "g_spawn_command_line_async"]
+        linux: Link { libs: ["blood_ui", "wgpu_native", "harfbuzz", "freetype", "fontconfig", "xcb", "xcb-randr", "wayland-client", "xkbcommon", "dbus-1", "m", "hidapi-hidraw", "gtk-3", "glib-2.0", "ayatana-appindicator3"] }
+        macos: Link { libs: ["hidapi", "objc"], frameworks: ["AppKit", "IOKit", "CoreFoundation"] }
     }
 }
